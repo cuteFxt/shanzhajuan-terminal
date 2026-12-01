@@ -1,0 +1,514 @@
+'use strict';
+/* ============================================================
+   首页 / 行情 / 自选
+   ============================================================ */
+
+async function viewHome() {
+  const token = SZJ.token;
+  viewRoot.innerHTML = `
+    <div class="module-grid" id="moduleGrid"></div>
+    <div class="home-grid">
+      <div class="panel col-6">
+        <div class="panel-head"><h3>涨幅榜</h3><span class="sub">全市场 · 实时</span><span class="spacer"></span><a onclick="go('screener')">去筛选</a></div>
+        <div class="panel-body no-pad"><table class="grid"><thead><tr><th style="width:34%">名称</th><th>最新</th><th>涨跌幅</th><th>成交额</th><th>换手</th></tr></thead><tbody id="homeGainers"><tr><td colspan="5" class="dim" style="text-align:center">加载中…</td></tr></tbody></table></div>
+      </div>
+      <div class="panel col-6">
+        <div class="panel-head"><h3>跌幅榜</h3><span class="sub">全市场 · 实时</span><span class="spacer"></span><a onclick="go('screener')">去筛选</a></div>
+        <div class="panel-body no-pad"><table class="grid"><thead><tr><th style="width:34%">名称</th><th>最新</th><th>涨跌幅</th><th>成交额</th><th>换手</th></tr></thead><tbody id="homeLosers"><tr><td colspan="5" class="dim" style="text-align:center">加载中…</td></tr></tbody></table></div>
+      </div>
+      <div class="panel col-4">
+        <div class="panel-head"><h3>行业板块</h3><span class="sub">按涨幅</span><span class="spacer"></span><a onclick="go('heatmap')">热力图</a></div>
+        <div class="panel-body"><div class="sector-bars" id="homeSectors"></div></div>
+      </div>
+      <div class="panel col-4">
+        <div class="panel-head"><h3>主力净流入</h3><span class="sub">个股 Top8</span><span class="spacer"></span><a onclick="go('fund')">资金监控</a></div>
+        <div class="panel-body no-pad"><div class="list-rows" id="homeFunds"></div></div>
+      </div>
+      <div class="panel col-4">
+        <div class="panel-head"><h3>涨停梯队</h3><span class="sub">连板结构</span><span class="spacer"></span><a onclick="go('review')">写复盘</a></div>
+        <div class="panel-body"><div class="zt-ladder" id="homeZt"></div><div class="mood-note" id="homeMood"></div></div>
+      </div>
+      <div class="panel col-7">
+        <div class="panel-head"><h3>龙虎榜 · 净买入</h3><span class="sub">当日</span><span class="spacer"></span><a onclick="go('billboard')">完整榜单</a></div>
+        <div class="panel-body no-pad"><table class="grid"><thead><tr><th style="width:30%">名称</th><th>收盘</th><th>涨跌幅</th><th>净买入</th><th style="width:32%">上榜原因</th></tr></thead><tbody id="homeBillboard"><tr><td colspan="5" class="dim" style="text-align:center">加载中…</td></tr></tbody></table></div>
+      </div>
+      <div class="panel col-5">
+        <div class="panel-head"><h3>我的自选</h3><span class="sub">按涨跌幅</span><span class="spacer"></span><a onclick="go('watchlist')">管理自选</a></div>
+        <div class="panel-body no-pad"><div class="list-rows" id="homeWatch"></div></div>
+      </div>
+    </div>`;
+
+  renderModuleGrid();
+  const date = dataTradeDate();
+
+  // 首页主体走服务端聚合快照：一次请求返回榜单/板块/资金/涨停；
+  // 快照失败才回退到逐块请求，避免首屏被多个上游串行拖慢。
+  loadHomeSnapshot(token);
+  loadHomeBillboard(date, token);
+  loadHomeWatch(token);
+}
+
+async function loadHomeSnapshot(token) {
+  let snap;
+  try {
+    snap = await API.snapshotHome();
+  } catch (e) {
+    return loadHomeFallback(token, dataTradeDate());
+  }
+  if (token !== SZJ.token) return;
+  renderHomeSnapshot(snap || {});
+}
+
+function renderHomeSnapshot(snap) {
+  const gainers = snap.gainers || [], losers = snap.losers || [];
+  if ($('#homeGainers')) {
+    $('#homeGainers').innerHTML = gainers.map(s => homeStockRow(s)).join('')
+      || `<tr><td colspan="5" class="dim" style="text-align:center">暂无数据</td></tr>`;
+  }
+  if ($('#homeLosers')) {
+    $('#homeLosers').innerHTML = losers.map(s => homeStockRow(s)).join('')
+      || `<tr><td colspan="5" class="dim" style="text-align:center">暂无数据</td></tr>`;
+  }
+  if ($('#homeSectors')) {
+    const list = snap.sectors || [];
+    const max = Math.max(1, ...list.map(x => Math.abs(x.chg || 0)));
+    $('#homeSectors').innerHTML = list.map(s => `
+      <div class="sector-bar" onclick="go('heatmap',{board:'${esc(s.code)}',name:'${esc(s.name)}'})" style="cursor:pointer">
+        <span class="nm" title="${esc(s.name)}">${esc(s.name)}</span>
+        <span class="bar"><i class="${s.chg < 0 ? 'down' : ''}" style="width:${Math.min(100, Math.abs(s.chg || 0) / max * 100)}%"></i></span>
+        <span class="vv ${cls(s.chg)}">${fmtPct(s.chg)}</span>
+      </div>`).join('') || '<div class="empty-mini">暂无板块数据</div>';
+  }
+  if ($('#homeFunds')) {
+    const funds = snap.funds || [];
+    const industry = snap.fundSource === 'industry';
+    const panel = $('#homeFunds').closest('.panel');
+    const sub = panel && panel.querySelector('.panel-head .sub');
+    if (industry && sub) sub.textContent = '行业 Top8（个股源限流）';
+    $('#homeFunds').innerHTML = funds.map((s, i) => `
+      <div class="list-row" onclick="${industry ? "go('fund')" : `openStock({code:'${esc(s.code)}',name:'${esc(s.name)}',secid:'${esc(s.secid)}'})`}">
+        <span class="rk">${i + 1}</span><span class="nm">${esc(s.name)}${industry ? '' : ` <span class="cd">${esc(s.code)}</span>`}</span>
+        <span class="vl ${cls(s.mainIn)}">${s.mainIn == null ? '--' : fmtAmt(s.mainIn)}</span>
+      </div>`).join('') || '<div class="empty-mini">暂无资金数据</div>';
+  }
+  renderHomeZt(snap.zt || {}, snap.dt || {});
+}
+
+function renderHomeZt(zt, dt) {
+  const box = $('#homeZt');
+  if (!box) return;
+  const ztList = zt.list || [], dtCount = dt.count != null ? dt.count : (dt.list || []).length;
+  const ztCount = zt.count != null ? zt.count : ztList.length;
+  const counts = { one: 0, two: 0, three: 0 };
+  ztList.forEach(x => { const n = +x.lbc || 1; if (n <= 1) counts.one++; else if (n === 2) counts.two++; else counts.three++; });
+  box.innerHTML = `
+    <div class="zt-row">
+      <div class="zt-stat"><b>${ztCount}</b><span>涨停</span></div>
+      <div class="zt-stat small"><b>${counts.one}</b><span>首板</span></div>
+      <div class="zt-stat small"><b>${counts.two}</b><span>二板</span></div>
+      <div class="zt-stat small"><b>${counts.three}</b><span>三板+</span></div>
+      <div class="zt-stat small"><b>${dtCount}</b><span>跌停</span></div>
+    </div>
+    <div class="list-rows" style="margin-top:6px">${ztList.filter(x => (+x.lbc || 1) >= 2).slice(0, 6).map(x => {
+      return `<div class="list-row" onclick="openStock({code:'${esc(x.c)}',name:'${esc(x.n)}',secid:secidOf('${esc(x.c)}',${x.m})})">
+        <span class="rk">${x.lbc}板</span><span class="nm">${esc(x.n)}</span><span class="vl up">${fmtPct(x.zdp)}</span></div>`;
+    }).join('') || '<div class="empty-mini">暂无连板股</div>'}</div>`;
+  const mood = $('#homeMood');
+  if (mood) mood.textContent = `涨停 ${ztCount == null ? '--' : ztCount} 家、跌停 ${dtCount == null ? '--' : dtCount} 家；涨跌家数见顶部市场温度。`;
+}
+
+async function loadHomeBillboard(date, token) {
+  try {
+    const bb = await API.billboard(date);
+    if (token !== SZJ.token || !$('#homeBillboard')) return;
+    const rows = bb.data.slice(0, 8);
+    $('#homeBillboard').innerHTML = rows.map(x => `
+      <tr onclick="openStock({code:'${esc(x.SECURITY_CODE)}',name:'${esc(x.SECURITY_NAME_ABBR)}',secid:secidOf('${esc(x.SECURITY_CODE)}')})" style="cursor:pointer">
+        <td><div class="name"><span>${esc(x.SECURITY_NAME_ABBR)}</span><span class="code">${esc(x.SECURITY_CODE)}</span></div></td>
+        <td class="num">${fmt(x.CLOSE_PRICE)}</td>
+        <td class="num ${cls(x.CHANGE_RATE)}">${fmtPct(x.CHANGE_RATE)}</td>
+        <td class="num ${cls(x.BILLBOARD_NET_AMT)}">${fmtAmt(x.BILLBOARD_NET_AMT)}</td>
+        <td class="dim" title="${esc(x.EXPLANATION)}" style="overflow:hidden;text-overflow:ellipsis">${esc(x.EXPLANATION || '')}</td>
+      </tr>`).join('') || `<tr><td colspan="5" class="dim" style="text-align:center">当日暂无龙虎榜数据</td></tr>`;
+  } catch (e) {
+    if (token === SZJ.token && $('#homeBillboard')) {
+      $('#homeBillboard').innerHTML = '<tr><td colspan="5" class="dim" style="text-align:center">龙虎榜加载失败</td></tr>';
+    }
+  }
+}
+
+async function loadHomeFallback(token, date) {
+  // 备用路径：服务端聚合快照不可用时，逐块请求（原有兜底逻辑）
+  API.quotes(A_FS, { fid: 'f3', po: 1, pz: 10, fields: QUOTE_FIELDS }).then(r => {
+    if (token !== SZJ.token || !$('#homeGainers')) return;
+    $('#homeGainers').innerHTML = r.list.map(s => homeStockRow(s)).join('') || `<tr><td colspan="5" class="dim" style="text-align:center">暂无数据</td></tr>`;
+  }).catch(() => { if (token === SZJ.token && $('#homeGainers')) $('#homeGainers').innerHTML = '<tr><td colspan="5" class="dim" style="text-align:center">加载失败</td></tr>'; });
+
+  API.quotes(A_FS, { fid: 'f3', po: 0, pz: 10, fields: QUOTE_FIELDS }).then(r => {
+    if (token !== SZJ.token || !$('#homeLosers')) return;
+    $('#homeLosers').innerHTML = r.list.map(s => homeStockRow(s)).join('') || `<tr><td colspan="5" class="dim" style="text-align:center">暂无数据</td></tr>`;
+  }).catch(() => { if (token === SZJ.token && $('#homeLosers')) $('#homeLosers').innerHTML = '<tr><td colspan="5" class="dim" style="text-align:center">加载失败</td></tr>'; });
+
+  API.sectors('industry', 12, 'f3').then(list => {
+    if (token !== SZJ.token || !$('#homeSectors')) return;
+    const max = Math.max(1, ...list.map(x => Math.abs(x.chg || 0)));
+    $('#homeSectors').innerHTML = list.map(s => `
+      <div class="sector-bar" onclick="go('heatmap',{board:'${esc(s.code)}',name:'${esc(s.name)}'})" style="cursor:pointer">
+        <span class="nm" title="${esc(s.name)}">${esc(s.name)}</span>
+        <span class="bar"><i class="${s.chg < 0 ? 'down' : ''}" style="width:${Math.min(100, Math.abs(s.chg || 0) / max * 100)}%"></i></span>
+        <span class="vv ${cls(s.chg)}">${fmtPct(s.chg)}</span>
+      </div>`).join('') || '<div class="empty-mini">暂无板块数据</div>';
+  }).catch(() => { if (token === SZJ.token && $('#homeSectors')) $('#homeSectors').innerHTML = '<div class="empty-mini">板块加载失败</div>'; });
+
+  API.quotes(A_FS, { fid: 'f62', po: 1, pz: 8, fields: QUOTE_FIELDS }).then(r => {
+    if (token !== SZJ.token || !$('#homeFunds')) return;
+    $('#homeFunds').innerHTML = r.list.map((s, i) => `
+      <div class="list-row" onclick="openStock({code:'${esc(s.code)}',name:'${esc(s.name)}',secid:'${esc(s.secid)}'})">
+        <span class="rk">${i + 1}</span><span class="nm">${esc(s.name)} <span class="cd">${esc(s.code)}</span></span>
+        <span class="vl ${cls(s.mainIn)}">${s.mainIn == null ? '--' : fmtAmt(s.mainIn)}</span>
+      </div>`).join('') || '<div class="empty-mini">暂无资金数据</div>';
+  }).catch(async () => {
+    if (token !== SZJ.token || !$('#homeFunds')) return;
+    try {
+      const list = await API.sectors('industry', 8, 'f62');
+      if (token !== SZJ.token || !$('#homeFunds')) return;
+      const panel = $('#homeFunds').closest('.panel');
+      const sub = panel && panel.querySelector('.panel-head .sub');
+      if (sub) sub.textContent = '行业 Top8（个股源限流）';
+      $('#homeFunds').innerHTML = list.slice(0, 8).map((s, i) => `
+        <div class="list-row" onclick="go('fund')">
+          <span class="rk">${i + 1}</span><span class="nm">${esc(s.name)}</span>
+          <span class="vl ${cls(s.mainIn)}">${s.mainIn == null ? '--' : fmtAmt(s.mainIn)}</span>
+        </div>`).join('') || '<div class="empty-mini">暂无资金数据</div>';
+    } catch (e) {
+      if (token === SZJ.token && $('#homeFunds')) $('#homeFunds').innerHTML = '<div class="empty-mini">资金数据暂不可用（东财资金流限流）</div>';
+    }
+  });
+
+  Promise.allSettled([API.ztPool(date), API.dtPool(date)]).then(([ztR, dtR]) => {
+    if (token !== SZJ.token) return;
+    renderHomeZt(
+      ztR.status === 'fulfilled' ? ztR.value : { count: null, list: [] },
+      dtR.status === 'fulfilled' ? dtR.value : { count: null, list: [] },
+    );
+  });
+}
+
+function homeStockRow(s) {
+  return `<tr onclick="openStock({code:'${esc(s.code)}',name:'${esc(s.name)}',secid:'${esc(s.secid)}'})" style="cursor:pointer">
+    <td><div class="name"><span>${esc(s.name)}</span><span class="code">${esc(s.code)}</span></div></td>
+    <td class="num ${cls(s.chg)}">${fmt(s.price)}</td>
+    <td class="num ${cls(s.chg)}">${fmtPct(s.chg)}</td>
+    <td class="num">${fmtAmt(s.amount)}</td>
+    <td class="num">${fmt(s.turnover)}%</td>
+  </tr>`;
+}
+
+async function loadHomeWatch(token) {
+  const box = $('#homeWatch');
+  if (!box) return;
+  const list = watchList();
+  if (!list.length) {
+    box.innerHTML = '<div class="empty-mini">还没有自选股。搜索股票后点“加自选”，或去 <a onclick="go(\'screener\')">筛选器</a> 挑几只。</div>';
+    return;
+  }
+  try {
+    let quotes = await API.batchQuotes(list.slice(0, 6).map(x => x.secid));
+    if (!quotes.length) quotes = await API.ulist(list.slice(0, 6).map(x => x.secid).join(','), 'f2,f3,f4,f6,f8,f10,f12,f13,f14,f62');
+    if (token !== SZJ.token) return;
+    quotes.sort((a, b) => (b.chg || -99) - (a.chg || -99));
+    box.innerHTML = quotes.map(s => `
+      <div class="list-row" onclick="openStock({code:'${esc(s.code)}',name:'${esc(s.name)}',secid:'${esc(s.secid)}'})">
+        <span class="nm">${esc(s.name)} <span class="cd">${esc(s.code)}</span></span>
+        <span class="vl ${cls(s.chg)}">${fmt(s.price)}  ${fmtPct(s.chg)}</span>
+      </div>`).join('');
+  } catch (e) {
+    if (token === SZJ.token) box.innerHTML = '<div class="empty-mini">自选行情加载失败</div>';
+  }
+}
+
+/* ---------------- 行情 ---------------- */
+let _marketState = { secid: '1.000001', type: 'trend' };
+
+async function viewMarket(params = {}) {
+  const token = SZJ.token;
+  const selected = params.secid || _marketState.secid || '1.000001';
+  _marketState.secid = selected;
+  viewRoot.innerHTML = `
+    <div class="view-title"><h2>行情</h2><p>指数 / 板块 / 个股 · 分时与K线</p></div>
+    <div class="market-layout">
+      <div class="panel">
+        <div class="panel-head"><h3>指数一览</h3><span class="sub">点击切换</span></div>
+        <div class="market-index-list" id="marketIndexList"><div class="loading">加载中…</div></div>
+      </div>
+      <div class="panel">
+        <div class="chart-head">
+          <h3 id="marketName">--</h3>
+          <span class="price" id="marketPrice">--</span>
+          <span class="chg" id="marketChg">--</span>
+          <span class="spacer"></span>
+          <div class="seg" id="marketTabs">
+            <button class="active" data-t="trend">分时</button><button data-t="day">日K</button><button data-t="week">周K</button><button data-t="month">月K</button>
+          </div>
+        </div>
+        <div class="chart-box" id="marketChart"></div>
+        <div class="rotation-note" id="marketMeta">数据来源：东方财富公开接口 · 仅供学习研究</div>
+      </div>
+    </div>
+    <div class="market-tables">
+      <div class="panel"><div class="panel-head"><h3>行业板块涨幅榜</h3><span class="sub">点击进入热力图</span></div><div class="panel-body no-pad"><table class="grid" id="industryTable"><thead><tr><th style="width:32%">板块</th><th>涨幅</th><th>成交额</th><th>领涨股</th></tr></thead><tbody><tr><td colspan="4" class="dim" style="text-align:center">加载中…</td></tr></tbody></table></div></div>
+      <div class="panel"><div class="panel-head"><h3>概念板块涨幅榜</h3><span class="sub">点击进入热力图</span></div><div class="panel-body no-pad"><table class="grid" id="conceptTable"><thead><tr><th style="width:32%">板块</th><th>涨幅</th><th>成交额</th><th>领涨股</th></tr></thead><tbody><tr><td colspan="4" class="dim" style="text-align:center">加载中…</td></tr></tbody></table></div></div>
+    </div>`;
+
+  try {
+    const list = await API.indices();
+    if (token !== SZJ.token || !$('#marketIndexList')) return;
+    $('#marketIndexList').innerHTML = list.map(q => {
+      const idxInfo = INDEX_MAP[q.code];
+      const secid = q.secid || `${q.market}.${q.code}`;
+      return `<div class="mi-row ${secid === selected ? 'active' : ''}" data-secid="${esc(secid)}" data-name="${esc(q.name)}" onclick="selectMarketIndex('${esc(secid)}','${esc(q.name)}')">
+        <span class="nm">${esc(idxInfo?.name || q.name)}</span>
+        <span class="pr ${cls(q.chg)}">${fmt(q.price)}</span>
+        <span class="cg ${cls(q.chg)}">${fmtPct(q.chg)}</span>
+      </div>`;
+    }).join('');
+    const q = list.find(x => x.secid === selected || `${x.market}.${x.code}` === selected);
+    if (q) fillMarketHead(q);
+    selectMarketIndex(selected, q?.name || '');
+  } catch (e) {
+    if (token === SZJ.token && $('#marketIndexList')) $('#marketIndexList').innerHTML = '<div class="empty-mini">指数加载失败</div>';
+  }
+
+  $$('#marketTabs button').forEach(b => b.onclick = () => {
+    $$('#marketTabs button').forEach(x => x.classList.remove('active'));
+    b.classList.add('active');
+    _marketState.type = b.dataset.t;
+    drawMarketChart(_marketState.secid, _marketState.type);
+  });
+
+  loadSectorRank('industry', '#industryTable', token);
+  loadSectorRank('concept', '#conceptTable', token);
+}
+
+function fillMarketHead(q) {
+  if (!$('#marketName')) return;
+  $('#marketName').textContent = q.name;
+  $('#marketPrice').textContent = fmt(q.price);
+  $('#marketPrice').className = 'price ' + cls(q.chg);
+  $('#marketChg').textContent = `${fmtSigned(q.chgAmt)}  ${fmtPct(q.chg)}`;
+  $('#marketChg').className = 'chg ' + cls(q.chg);
+  $('#marketMeta').textContent = `成交额 ${fmtAmt(q.amount)} · ${dataTradeDate()} · 腾讯/新浪公开行情`;
+}
+
+function updateMarketIndexList(list) {
+  const box = $('#marketIndexList');
+  if (!box || !Array.isArray(list)) return;
+  list.forEach(q => {
+    const secid = q.secid || `${q.market}.${q.code}`;
+    const row = box.querySelector(`.mi-row[data-secid="${secid}"]`);
+    if (!row) return;
+    const pr = row.querySelector('.pr');
+    const cg = row.querySelector('.cg');
+    if (pr) { pr.textContent = fmt(q.price); pr.className = 'pr ' + cls(q.chg); }
+    if (cg) { cg.textContent = fmtPct(q.chg); cg.className = 'cg ' + cls(q.chg); }
+  });
+  if ($('#marketIndexList') && _marketState.secid) {
+    const quote = list.find(x => (x.secid || `${x.market}.${x.code}`) === _marketState.secid);
+    if (quote) fillMarketHead({ ...quote, name: INDEX_MAP[quote.code]?.name || quote.name });
+  }
+}
+
+function selectMarketIndex(secid, name) {
+  _marketState.secid = secid;
+  _marketState.type = _marketState.type || 'trend';
+  $$('.mi-row').forEach(row => row.classList.toggle('active', row.dataset.secid === secid));
+  if (name) {
+    const nm = $('#marketName');
+    if (nm) nm.textContent = name;
+  }
+  drawMarketChart(secid, _marketState.type);
+}
+
+async function drawMarketChart(secid, type) {
+  if (!$('#marketChart')) return;
+  // 切换周期时先清掉旧图，避免请求较慢时看起来“点了没反应”
+  setChart('marketChart', baseOption({
+    title: { text: '图表加载中…', left: 'center', top: 'middle', textStyle: { color: '#6f7b8e', fontSize: 12 } },
+  }));
+  try {
+    if (type === 'trend') {
+      const t = await API.trends(secid);
+      if (!$('#marketChart')) return;
+      if (!t.points.length) { setChart('marketChart', baseOption({ title: { text: '暂无分时数据', left: 'center', top: 'middle', textStyle: { color: '#6f7b8e', fontSize: 12 } } })); return; }
+      const pre = t.prevClose;
+      setChart('marketChart', baseOption({
+        tooltip: Object.assign({}, TOOLTIP, { formatter: p => `${p[0].axisValue}<br>点位 ${fmt(p[0].data)}<br>均价 ${fmt(p[1]?.data)}` }),
+        grid: { left: 10, right: 12, top: 20, bottom: 24, containLabel: true },
+        xAxis: { type: 'category', data: t.points.map(p => p.time), boundaryGap: false, axisLabel: { color: '#7f8b9f', fontSize: 9, interval: 59 }, axisLine: { lineStyle: { color: '#263043' } }, splitLine: { show: false } },
+        yAxis: { type: 'value', scale: true, axisLabel: { color: '#7f8b9f', fontSize: 10 }, splitLine: { lineStyle: { color: '#18202d' } } },
+        series: [
+          { name: '点位', type: 'line', data: t.points.map(p => p.price), showSymbol: false, lineStyle: { color: '#ef4d4d', width: 1.4 }, areaStyle: { color: 'rgba(239,77,77,.08)' }, markLine: pre ? { silent: true, symbol: 'none', data: [{ yAxis: pre }], lineStyle: { color: '#4a5568', type: 'dashed' }, label: { color: '#7f8b9f', fontSize: 9, position: 'insideEndTop', formatter: '昨收 ' + fmt(pre) } } : undefined },
+          { name: '均价', type: 'line', data: t.points.map(p => p.avg), showSymbol: false, lineStyle: { color: '#f0b429', width: 1, opacity: .8 } },
+        ],
+      }));
+    } else {
+      const map = { day: 101, week: 102, month: 103 };
+      const klt = map[type] || 101;
+      // 指数走腾讯 K 线优先，避免东财 push2his 断连时 20 秒超时；
+      // 个股仍走三级回退（东财 → 市场网关 → 腾讯）。
+      const rows = isIndexSecid(secid)
+        ? await API.indexKline(secid, klt, 200)
+        : await API.kline(secid, klt, 200);
+      if (!$('#marketChart')) return;
+      if (!rows.length) { setChart('marketChart', baseOption({ title: { text: '暂无K线数据', left: 'center', top: 'middle', textStyle: { color: '#6f7b8e', fontSize: 12 } } })); return; }
+      const dates = rows.map(r => r.date);
+      setChart('marketChart', baseOption({
+        tooltip: Object.assign({}, TOOLTIP, {
+          formatter: p => {
+            const d = rows[p[0].dataIndex];
+            if (!d) return '';
+            return `${d.date}<br>开 ${fmt(d.open)} 收 ${fmt(d.close)}<br>高 ${fmt(d.high)} 低 ${fmt(d.low)}<br>量 ${fmtVol(d.vol)}`;
+          },
+        }),
+        grid: { left: 10, right: 12, top: 24, bottom: 30, containLabel: true },
+        xAxis: { type: 'category', data: dates, boundaryGap: true, axisLine: AXIS.axisLine, axisLabel: { color: '#7f8b9f', fontSize: 9 }, splitLine: { show: false } },
+        yAxis: { scale: true, axisLabel: { color: '#7f8b9f', fontSize: 10 }, splitLine: { lineStyle: { color: '#18202d' } }, axisLine: { show: false } },
+        dataZoom: [{ type: 'inside', start: 35, end: 100 }],
+        series: [{ name: 'K线', type: 'candlestick', data: rows.map(r => [r.open, r.close, r.low, r.high]), itemStyle: { color: '#ef4d4d', color0: '#17b579', borderColor: '#ef4d4d', borderColor0: '#17b579' }, barMaxWidth: 10 }],
+      }));
+    }
+  } catch (e) {
+    if ($('#marketChart')) {
+      setChart('marketChart', baseOption({ title: { text: '行情图加载失败：' + e.message, left: 'center', top: 'middle', textStyle: { color: '#ef8a7a', fontSize: 12 } } }));
+    }
+    toast('行情图加载失败：' + e.message, 'err');
+  }
+}
+
+async function loadSectorRank(kind, sel, token) {
+  try {
+    const list = await API.sectors(kind, 15, 'f3');
+    if (token !== SZJ.token) return;
+    const tbody = $(sel + ' tbody');
+    if (!tbody) return;
+    const rows = list.slice(0, 12);
+    tbody.innerHTML = rows.map(s => `
+      <tr onclick="go('heatmap',{board:'${esc(s.code)}',name:'${esc(s.name)}'})" style="cursor:pointer">
+        <td>${esc(s.name)}</td>
+        <td class="num ${cls(s.chg)}">${fmtPct(s.chg)}</td>
+        <td class="num">${fmtAmt(s.amount)}</td>
+        <td class="dim">${esc(s.leadStock || '--')}${s.upCount != null ? ` <span class="tag">${s.upCount}涨</span>` : ''}</td>
+      </tr>`).join('') || `<tr><td colspan="4" class="dim" style="text-align:center">暂无数据</td></tr>`;
+  } catch (e) {
+    if (token === SZJ.token) {
+      const tbody = $(sel + ' tbody');
+      if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="dim" style="text-align:center">加载失败</td></tr>';
+    }
+  }
+}
+
+/* ---------------- 自选 ---------------- */
+async function viewWatchlist() {
+  const token = SZJ.token;
+  const list = watchList();
+  viewRoot.innerHTML = `
+    <div class="view-title"><h2>自选股</h2><p>${list.length ? `共 ${list.length} 只 · 按涨跌幅排序` : '搜索股票后加入自选'}</p></div>
+    <div class="toolbar">
+      <button class="btn" onclick="go('watchlist')">刷新行情</button>
+      <button class="btn ghost" onclick="go('screener')">去筛选器挑股</button>
+      <span class="spacer"></span>
+      <button class="btn ghost" onclick="exportWatch()">导出自选</button>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h3>自选列表</h3><span class="sub">点击行查看个股详情</span><span class="spacer"></span><span class="dim" id="watchTime"></span></div>
+      <div class="panel-body no-pad" id="watchBody">${loadingHtml('正在读取自选行情…')}</div>
+    </div>`;
+
+  if (!list.length) {
+    $('#watchBody').innerHTML = `<div class="empty" style="padding:70px 20px">
+      <div style="font-size:14px;color:#cfd7e5;margin-bottom:6px">自选列表还是空的</div>
+      用右上角搜索框找股票，打开个股详情后点“加自选”；或在筛选器里批量挑股。
+      <div style="margin-top:14px"><button class="btn primary" onclick="go('screener')">打开筛选器</button></div>
+    </div>`;
+    return;
+  }
+
+  try {
+    // 自选先用腾讯批量（1 个请求拿全部价格），东财只作为兜底
+    let quotes = await API.batchQuotes(list.map(x => x.secid));
+    if (!quotes.length) quotes = await API.ulist(list.map(x => x.secid).join(','), 'f2,f3,f4,f6,f8,f9,f10,f12,f13,f14,f62,f100,f184');
+    if (token !== SZJ.token) return;
+    quotes.sort((a, b) => (b.chg == null ? -99 : b.chg) - (a.chg == null ? -99 : a.chg));
+    renderWatchTable(quotes);
+    startWatchStream(list.map(x => x.secid), rows => updateWatchPrices(rows));
+  } catch (e) {
+    if (token === SZJ.token) $('#watchBody').innerHTML = errHtml(e.message, 'watchlist');
+  }
+}
+
+function renderWatchTable(quotes) {
+  const body = $('#watchBody');
+  if (!body) return;
+  $('#watchTime').textContent = '更新 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  body.innerHTML = `<table class="grid">
+    <thead><tr><th style="width:22%">名称</th><th>最新</th><th>涨跌幅</th><th>涨跌额</th><th>成交额</th><th>换手</th><th>量比</th><th>市盈率</th><th>主力净流入</th><th>操作</th></tr></thead>
+    <tbody>${quotes.map(s => `
+      <tr data-code="${esc(s.code)}">
+        <td onclick="openStock({code:'${esc(s.code)}',name:'${esc(s.name)}',secid:'${esc(s.secid)}'})" style="cursor:pointer"><div class="name"><span>${esc(s.name)}</span><span class="code">${esc(s.code)}</span></div></td>
+        <td class="num ${cls(s.chg)}" data-f="price">${fmt(s.price)}</td>
+        <td class="num ${cls(s.chg)}" data-f="chg">${fmtPct(s.chg)}</td>
+        <td class="num ${cls(s.chgAmt)}" data-f="chgAmt">${fmtSigned(s.chgAmt)}</td>
+        <td class="num" data-f="amount">${fmtAmt(s.amount)}</td>
+        <td class="num" data-f="turnover">${fmt(s.turnover)}%</td>
+        <td class="num" data-f="volRatio">${fmt(s.volRatio)}</td>
+        <td class="num" data-f="pe">${fmt(s.pe)}</td>
+        <td class="num ${cls(s.mainIn)}" data-f="mainIn">${s.mainIn == null ? '--' : fmtAmt(s.mainIn)}</td>
+        <td><button class="btn small" onclick="event.stopPropagation();removeWatch('${esc(s.code)}')">移除</button></td>
+      </tr>`).join('')}</tbody></table>`;
+}
+
+function updateWatchPrices(rows) {
+  const table = $('#watchBody table');
+  if (!table) return;
+  rows.forEach(q => {
+    const tr = table.querySelector(`tr[data-code="${q.code}"]`);
+    if (!tr) return;
+    const set = (field, html, className) => {
+      const td = tr.querySelector(`[data-f="${field}"]`);
+      if (!td) return;
+      td.innerHTML = html;
+      if (className !== undefined) td.className = 'num ' + className;
+    };
+    set('price', fmt(q.price), cls(q.chg));
+    set('chg', fmtPct(q.chg), cls(q.chg));
+    set('chgAmt', fmtSigned(q.chgAmt), cls(q.chgAmt));
+    set('amount', fmtAmt(q.amount));
+    set('turnover', fmt(q.turnover) + '%');
+    set('pe', fmt(q.pe));
+    // 腾讯批量不含主力净额，保留初始东财值；没有就显示 --
+    if (q.mainIn != null) set('mainIn', fmtAmt(q.mainIn), cls(q.mainIn));
+  });
+  const t = $('#watchTime');
+  if (t) t.textContent = '更新 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+function removeWatch(code) {
+  const list = watchList();
+  const item = list.find(x => x.code === code);
+  Store.set('watchlist', list.filter(x => x.code !== code));
+  toast('已移除自选：' + (item?.name || code));
+  go('watchlist');
+}
+
+function exportWatch() {
+  const list = watchList();
+  if (!list.length) return toast('自选为空', 'err');
+  const text = ['代码,名称', ...list.map(x => `${x.code},${x.name}`)].join('\n');
+  const blob = new Blob(['\ufeff' + text], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = '山楂卷_自选_' + fmtDate() + '.csv';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  toast('已导出自选 CSV', 'ok');
+}

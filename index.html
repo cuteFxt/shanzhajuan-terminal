@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>山楂卷 · A股复盘终端</title>
+<link rel="icon" type="image/svg+xml" href="assets/icon.svg?v=20261201z5">
+<link rel="alternate icon" type="image/png" sizes="256x256" href="assets/icon-256.png?v=20261201z5">
+<link rel="alternate icon" type="image/x-icon" href="assets/icon.ico?v=20261201z5">
+<link rel="stylesheet" href="css/style.css?v=20261201z5">
+</head>
+<body>
+<div class="app" id="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"><img src="assets/icon.svg?v=20261201z5" alt=""></span>
+      <div class="brand-text"><strong>山楂卷</strong><em>A股复盘终端 · 本地版</em></div>
+    </div>
+    <nav class="top-tabs" id="topTabs">
+      <button class="top-tab active" data-view="home">首页</button>
+      <button class="top-tab" data-view="rotation">相对轮动</button>
+      <button class="top-tab" data-view="review">复盘</button>
+    </nav>
+    <div class="top-tools">
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none"><circle cx="10.5" cy="10.5" r="6.5" stroke="currentColor" stroke-width="1.5"/><path d="M15.5 15.5l3.5 3.5" stroke="currentColor" stroke-width="1.5"/></svg>
+        <input id="globalSearch" type="text" placeholder="搜索股票 / 指数 / 板块" autocomplete="off" spellcheck="false">
+        <div class="search-pop" id="searchPop"></div>
+      </div>
+      <button class="icon-btn" id="refreshAll" title="刷新全部数据">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" stroke="currentColor" stroke-width="1.5"/></svg>
+      </button>
+      <span class="app-version" id="appVersion" title="本地服务版本">v1.1.0</span>
+      <span class="clock" id="clock">--:--:--</span>
+    </div>
+  </header>
+  <div class="app-body">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main">
+      <div class="index-strip" id="indexStrip"></div>
+      <div class="market-bar" id="marketBar"></div>
+      <div class="view-root" id="viewRoot"><div class="loading">正在连接行情…</div></div>
+    </main>
+  </div>
+</div>
+<div id="modalRoot"></div>
+<div id="toastRoot" class="toast-root"></div>
+<script src="assets/echarts.min.js?v=20261201z5"></script>
+<script src="js/core.js?v=20261201z5"></script>
+<script src="js/views-market.js?v=20261201z5"></script>
+<script src="js/views-tools.js?v=20261201z5"></script>
+<script src="js/views-more.js?v=20261201z5"></script>
+<script src="js/views-positions.js?v=20261201z5"></script>
+<script src="js/main.js?v=20261201z5"></script>
+</body>
+</html>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

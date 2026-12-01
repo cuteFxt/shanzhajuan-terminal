@@ -1,0 +1,978 @@
+'use strict';
+/* ============================================================
+   山楂卷 · 数据层与通用工具
+   数据源：东方财富公开行情接口（JSONP）
+   ============================================================ */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = v => (v === null || v === undefined || v === '-' || v === '' || Number.isNaN(+v)) ? null : +v;
+
+const A_FS = 'm:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23';
+const PUSH = 'https://push2.eastmoney.com/api/qt';
+const PUSH_DELAY = 'https://push2delay.eastmoney.com/api/qt';
+const HIS = 'https://push2his.eastmoney.com/api/qt';
+const SEARCH_API = 'https://searchadapter.eastmoney.com/api/suggest/get';
+const SEARCH_ALIAS = {
+  '伦敦黄金现货': '伦敦金',
+  '伦敦黄金': '伦敦金',
+  '伦敦金现': '伦敦金',
+  '伦敦金': '伦敦金',
+  '伦敦现货黄金': '伦敦金',
+  '伦敦现货金': '伦敦金',
+  '伦敦金价': '伦敦金',
+  '现货黄金': '伦敦金',
+  '黄金现货': '伦敦金',
+  '国际黄金': '伦敦金',
+  '国际金价': '伦敦金',
+  '国际金': '伦敦金',
+  'xauusd': 'XAU',
+  'xau/usd': 'XAU',
+};
+const REPORT_API = 'https://reportapi.eastmoney.com/report/list';
+const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:') ? '' : 'http://127.0.0.1:8765';
+
+const INDICES = [
+  { code: '000001', market: 1, name: '上证指数' },
+  { code: '399001', market: 0, name: '深证成指' },
+  { code: '399006', market: 0, name: '创业板指' },
+  { code: '000688', market: 1, name: '科创50' },
+  { code: '000985', market: 1, name: '中证全指' },
+  { code: '000300', market: 1, name: '沪深300' },
+  { code: '000016', market: 1, name: '上证50' },
+  { code: '000905', market: 1, name: '中证500' },
+  { code: '000852', market: 1, name: '中证1000' },
+  { code: '899050', market: 0, name: '北证50' },
+];
+const INDEX_MAP = Object.fromEntries(INDICES.map(x => [x.code, x]));
+const BENCH = '1.000001';
+
+// 东财板块代码静态映射：clist 断连时用腾讯板块名称兜底，保证轮动仍有 BK 代码可用
+const BK_BY_NAME = {
+  '电子': 'BK1201', '半导体': 'BK1036', '机械设备': 'BK1205', '计算机': 'BK1207',
+  '通信': 'BK1215', '通信设备': 'BK0448', '元件': 'BK0459', '数字芯片设计': 'BK1331',
+  '医药生物': 'BK1216', '印制电路板': 'BK1340', '电力设备': 'BK1200', '通信网络设备及器件': 'BK1591',
+  '基础化工': 'BK1206', '通用设备': 'BK0545', 'IT服务Ⅲ': 'BK1444', 'IT服务Ⅱ': 'BK1238',
+  '汽车': 'BK1211', '传媒': 'BK0486', '汽车零部件': 'BK0481', '有色金属': 'BK0478',
+  '消费电子': 'BK1037', '软件开发': 'BK0737', '自动化设备': 'BK1237', '消费电子零部件及组装': 'BK1338',
+  '半导体设备': 'BK1326', '国防军工': 'BK1204', '电池': 'BK1033', '化学制药': 'BK0465',
+  '光学光电子': 'BK1038', '垂直应用软件': 'BK1447', '银行': 'BK1283', '家用电器': 'BK0456',
+  '食品饮料': 'BK0438', '非银金融': 'BK1203', '公用事业': 'BK0427', '建筑装饰': 'BK1209',
+  '交通运输': 'BK1210', '建筑材料': 'BK1208', '房地产': 'BK1202', '商贸零售': 'BK1213',
+  '环保': 'BK0728', '煤炭': 'BK0437', '轻工制造': 'BK1212', '农林牧渔': 'BK0433',
+  '电力': 'BK0428', '专用设备': 'BK0910', '计算机设备': 'BK0735', '通信服务': 'BK0736',
+  '医疗服务': 'BK0727', '光伏设备': 'BK1031', '证券Ⅱ': 'BK0473', '医疗器械': 'BK1041',
+  '塑料': 'BK0454', '仪器仪表': 'BK0458', '化学制品': 'BK0538',
+  '石油石化': 'BK0464', '纺织服饰': 'BK0436', '社会服务': 'BK1214',
+  '钢铁': 'BK0479', '美容护理': 'BK1035', '综合': 'BK0539',
+};
+
+/* ---------------- 格式化 ---------------- */
+function fmt(v, d = 2) {
+  if (v === null || v === undefined || !isFinite(v)) return '--';
+  return (+v).toFixed(d);
+}
+function fmtSigned(v, d = 2) {
+  if (v === null || v === undefined || !isFinite(v)) return '--';
+  return (v > 0 ? '+' : '') + (+v).toFixed(d);
+}
+function fmtPct(v, d = 2) {
+  if (v === null || v === undefined || !isFinite(v)) return '--';
+  return (v > 0 ? '+' : '') + (+v).toFixed(d) + '%';
+}
+function fmtAmt(v) {
+  if (v === null || v === undefined || !isFinite(v)) return '--';
+  const abs = Math.abs(v);
+  if (abs >= 1e12) return (v / 1e12).toFixed(2) + '万亿';
+  if (abs >= 1e8) return (v / 1e8).toFixed(2) + '亿';
+  if (abs >= 1e4) return (v / 1e4).toFixed(0) + '万';
+  return (+v).toFixed(0);
+}
+function fmtVol(v) {
+  if (v === null || v === undefined || !isFinite(v)) return '--';
+  const abs = Math.abs(v);
+  if (abs >= 1e8) return (v / 1e8).toFixed(2) + '亿手';
+  if (abs >= 1e4) return (v / 1e4).toFixed(2) + '万手';
+  return (+v).toFixed(0) + '手';
+}
+function cls(v) { return v > 0 ? 'up' : v < 0 ? 'down' : 'flat'; }
+function fmtDate(d = new Date()) {
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+function shiftDate(str, n) {
+  const d = new Date(str + 'T00:00:00');
+  d.setDate(d.getDate() + n);
+  return fmtDate(d);
+}
+function weekdayName(str) {
+  return ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][new Date(str + 'T00:00:00').getDay()];
+}
+function guessTradeDate() {
+  const d = new Date();
+  if (d.getDay() === 0) d.setDate(d.getDate() - 2);
+  else if (d.getDay() === 6) d.setDate(d.getDate() - 1);
+  return fmtDate(d);
+}
+/* 最近一个有收盘数据的交易日（盘前取上一交易日；不含法定节假日判断） */
+function dataTradeDate() {
+  const d = new Date();
+  const hm = d.getHours() * 60 + d.getMinutes();
+  if (hm < 9 * 60 + 30) d.setDate(d.getDate() - 1);
+  while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() - 1);
+  return fmtDate(d);
+}
+function debounce(fn, ms = 300) {
+  let t = 0;
+  return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
+}
+function toNum(v) { return num(v); }
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+const Store = {
+  get(k, d) { try { const v = localStorage.getItem('szj_' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('szj_' + k, JSON.stringify(v)); } catch (e) { } },
+};
+
+/* ---------------- JSONP（带并发限制与一次重试） ---------------- */
+let _jpSeq = 0;
+let _reqActive = 0;
+const _reqQueue = [];
+const MAX_REQ = 6;
+function _nextReq() {
+  while (_reqActive < MAX_REQ && _reqQueue.length) _reqQueue.shift()();
+}
+function _scheduleReq(task) {
+  return new Promise((resolve, reject) => {
+    const run = () => {
+      _reqActive++;
+      Promise.resolve().then(task).then(resolve, reject).finally(() => { _reqActive--; _nextReq(); });
+    };
+    if (_reqActive < MAX_REQ) run(); else _reqQueue.push(run);
+  });
+}
+function jsonpOnce(url, cbName, timeout) {
+  return new Promise((resolve, reject) => {
+    const name = '__szj' + (++_jpSeq) + '_' + Math.floor(Math.random() * 1e6);
+    const script = document.createElement('script');
+    let done = false;
+    const cleanup = () => { try { delete window[name]; } catch (e) { } ; try { script.remove(); } catch (e) { } };
+    const timer = setTimeout(() => { if (done) return; done = true; cleanup(); reject(new Error('请求超时')); }, timeout);
+    window[name] = data => { if (done) return; done = true; clearTimeout(timer); cleanup(); resolve(data); };
+    script.onerror = () => { if (done) return; done = true; clearTimeout(timer); cleanup(); reject(new Error('网络错误')); };
+    const sep = url.includes('?') ? '&' : '?';
+    script.src = url + sep + cbName + '=' + name + '&_=' + Date.now();
+    document.head.appendChild(script);
+  });
+}
+async function proxyJson(url) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    const r = await fetch(`${API_BASE}/api/proxy?url=${encodeURIComponent(url)}`, {
+      signal: ctrl.signal,
+      cache: 'no-store',
+    });
+    if (!r.ok) {
+      let msg = '';
+      try { msg = (await r.text()).slice(0, 120); } catch (e) { }
+      throw new Error(`本地服务 ${r.status} ${msg}`);
+    }
+    return await r.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function localJson(path) {
+  const r = await fetch(`${API_BASE}${path}`, { cache: 'no-store' });
+  if (!r.ok) {
+    let msg = '';
+    try { msg = (await r.text()).slice(0, 120); } catch (e) { }
+    throw new Error(`本地备用源 ${r.status} ${msg}`);
+  }
+  return await r.json();
+}
+async function jsonp(url, cbName = 'cb', timeout = 15000, retries = 1) {
+  return _scheduleReq(async () => {
+    let last = null;
+    // 优先走本地数据服务：服务端带 Referer、做缓存和限速，避免浏览器直连被限流
+    try { return await proxyJson(url); }
+    catch (e) { last = e; }
+    // 本地服务未启动时，退回浏览器 JSONP，保证双击 index.html 也能用
+    for (let i = 0; i <= retries; i++) {
+      try { return await jsonpOnce(url, cbName, timeout); }
+      catch (e) { last = e; if (i < retries) await new Promise(r => setTimeout(r, 450)); }
+    }
+    throw last;
+  });
+}
+
+/* ---------------- SSE 行情流 ---------------- */
+let _indexStream = null, _watchStream = null, _indexHandler = null;
+function startIndexStream(handler) {
+  _indexHandler = handler;
+  if (_indexStream || typeof EventSource === 'undefined') return _indexStream;
+  try {
+    _indexStream = new EventSource(`${API_BASE}/api/stream/indices`);
+    _indexStream.onmessage = ev => {
+      try {
+        const j = JSON.parse(ev.data || '{}');
+        if (j.data && _indexHandler) _indexHandler(j.data, j.ts);
+      } catch (e) { }
+    };
+  } catch (e) {
+    _indexStream = null;
+  }
+  return _indexStream;
+}
+function stopWatchStream() {
+  if (_watchStream) { try { _watchStream.close(); } catch (e) { } _watchStream = null; }
+}
+function startWatchStream(secids, handler) {
+  stopWatchStream();
+  if (typeof EventSource === 'undefined') return null;
+  const codes = (Array.isArray(secids) ? secids : String(secids || '').split(','))
+    .map(x => String(x || '').trim()).filter(Boolean).slice(0, 80);
+  if (!codes.length) return null;
+  try {
+    _watchStream = new EventSource(`${API_BASE}/api/stream/watch?secids=${encodeURIComponent(codes.join(','))}`);
+    _watchStream.onmessage = ev => {
+      try {
+        const j = JSON.parse(ev.data || '{}');
+        if (j.data && handler) handler(j.data, j.ts);
+      } catch (e) { }
+    };
+  } catch (e) {
+    _watchStream = null;
+  }
+  return _watchStream;
+}
+
+/* 备用数据源：东财延迟行情（push2 被限流时）+ 腾讯行情（K线/分时） */
+const TX_KLINE = 'https://web.ifzq.gtimg.cn/appstock/app/kline/kline';
+const TX_MIN = 'https://web.ifzq.gtimg.cn/appstock/app/minute/query';
+function txSymbol(secid) {
+  const [m, c] = String(secid || '').split('.');
+  if (m === '1') return 'sh' + c;
+  if (m === '0') {
+    if (/^(399|000|001|002|003|300|301)/.test(c)) return 'sz' + c;
+    return 'bj' + c;
+  }
+  if (m === '90' && c.startsWith('pt')) return c;
+  return null;
+}
+function isIndexSecid(secid) {
+  return INDICES.some(x => `${x.market}.${x.code}` === secid);
+}
+async function txJson(url) {
+  // 腾讯 web 接口不带 CORS 头，浏览器直连会失败；统一走本地服务代理。
+  const r = await fetch(`${API_BASE}/api/proxy?url=${encodeURIComponent(url)}`, { cache: 'no-store' });
+  if (!r.ok) throw new Error('腾讯接口 HTTP ' + r.status);
+  return r.json();
+}
+async function tencentKline(secid, klt = 101, lmt = 250) {
+  const sym = txSymbol(secid);
+  if (!sym) throw new Error('该标的暂无备用K线');
+  const per = klt === 102 ? 'week' : klt === 103 ? 'month' : 'day';
+  const j = await txJson(`${TX_KLINE}?param=${sym},${per},,,${lmt}&_=${Date.now()}`);
+  const d = j?.data?.[sym] || {};
+  const rows = d[per] || d['qfq' + per] || [];
+  if (!rows.length) throw new Error('备用K线为空');
+  return rows.map(a => ({
+    date: a[0], open: +a[1], close: +a[2], high: +a[3], low: +a[4],
+    vol: +(a[5] || 0), amount: +(a[6] || 0),
+  }));
+}
+
+// 腾讯概念板块成分股：pt... 代码无法直接传给东财 b: 板块，
+// 走腾讯 board rank 接口，转换成前端统一报价结构。
+async function tencentBoardStocks(boardCode, pz = 100) {
+  const url = 'https://proxy.finance.qq.com/cgi/cgi-bin/rank/hs/getBoardRankList'
+    + `?_appver=11.17.0&board_code=${encodeURIComponent(boardCode)}`
+    + `&sort_type=turnover&direct=down&offset=0&count=${Math.max(1, Math.min(200, pz))}`;
+  const j = await txJson(url);
+  const rows = j?.data?.rank_list || [];
+  if (!rows.length) throw new Error('该概念板块暂无成分股');
+  return rows.map(x => {
+    const sym = String(x.code || '');
+    const code = sym.replace(/^(sh|sz|bj)/, '');
+    const market = sym.startsWith('sh') ? 1 : 0;
+    return mapQuote({
+      f12: code, f13: market, f14: x.name,
+      f2: x.zxj, f3: x.zdf, f4: x.zd,
+      f5: x.volume, f6: x.turnover == null ? null : +x.turnover * 10000,
+      f8: x.hsl, f9: x.pe_ttm, f10: x.lb,
+      f20: x.zsz == null ? null : +x.zsz * 1e8,
+      f21: x.ltsz == null ? null : +x.ltsz * 1e8,
+      f62: x.zljlr == null ? null : +x.zljlr * 10000,
+      f100: null, f104: null, f105: null,
+    });
+  }).filter(Boolean);
+}
+
+// 板块日线第三备用源：东财板块接口被限流时，走市场数据网关（BK 代码通用）
+async function ftshareBoardKline(bkCode, lmt = 80) {
+  const d = new Date();
+  d.setDate(d.getDate() - 260);
+  const start = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  const raw = `https://market.ft.tech/gateway/api/v1/market/data/eastmoney-board-daily-ohlc?board_code=${encodeURIComponent(bkCode)}&start_date=${start}&page=1&page_size=200`;
+  const j = await localJson('/api/proxy?url=' + encodeURIComponent(raw));
+  const recs = j?.data?.records || [];
+  if (!recs.length) throw new Error('备用板块日线为空');
+  return recs.slice(-lmt).map(r => ({
+    date: r.date, open: +r.open, close: +r.close, high: +r.high, low: +r.low,
+    vol: +(r.volume || 0), amount: +(r.turnover || 0),
+  }));
+}
+async function tencentTrends(secid) {
+  const sym = txSymbol(secid);
+  if (!sym) throw new Error('该标的暂无备用分时');
+  const j = await txJson(`${TX_MIN}?code=${sym}&_=${Date.now()}`);
+  const d = j?.data?.[sym] || {};
+  const qt = d.qt?.[sym] || [];
+  const prevClose = num(qt[4]);
+  const rows = d?.data?.data || [];
+  if (!rows.length) throw new Error('备用分时为空');
+  const idx = isIndexSecid(secid);
+  const points = rows.map(s => {
+    const a = String(s).split(' ');
+    const t = a[0] || '';
+    const vol = +a[2], amt = +a[3];
+    const avg = idx || !vol ? null : amt / (vol * 100);
+    return { time: t.slice(0, 2) + ':' + t.slice(2, 4), price: +a[1], avg, vol, amount: amt };
+  });
+  return { prevClose, points };
+}
+/* 腾讯批量快照：东财 ulist/stock 被限流时兜底，GBK 编码 */
+async function tencentQuote(secids) {
+  const syms = String(secids).split(',').map(txSymbol).filter(Boolean);
+  if (!syms.length) return [];
+  const r = await fetch(`https://qt.gtimg.cn/q=${syms.join(',')}&_=${Date.now()}`, { cache: 'no-store' });
+  if (!r.ok) throw new Error('腾讯快照 HTTP ' + r.status);
+  const text = new TextDecoder('gbk').decode(await r.arrayBuffer());
+  const out = [];
+  for (const line of text.split(';')) {
+    const m = line.match(/v_([a-z]{2}\d{6})="([^"]*)"/i);
+    if (!m) continue;
+    const a = m[2].split('~');
+    const sym = m[1].toLowerCase();
+    const market = sym.startsWith('sh') ? 1 : 0;
+    const code = a[2] || sym.slice(2);
+    const amountRaw = num(a[37]);
+    out.push({
+      code, name: a[1], market,
+      price: num(a[3]), chg: num(a[32]), chgAmt: num(a[31]),
+      vol: num(a[6]), amount: amountRaw == null ? null : amountRaw * 10000,
+      high: num(a[33]), low: num(a[34]), open: num(a[5]), prevClose: num(a[4]),
+      quoteDate: a[30] && String(a[30]).slice(0, 8) || null,
+      turnover: num(a[38]), pe: num(a[39]),
+      mktCap: null, floatCap: null, mainIn: null, mainPct: null,
+      upCount: null, downCount: null, flatCount: null,
+      leadStock: null, leadCode: null, industry: null,
+      secid: `${market}.${code}`, raw: a,
+    });
+  }
+  return out;
+}
+
+const _cache = new Map();
+async function cached(key, ttl, fn) {
+  const hit = _cache.get(key);
+  if (hit && Date.now() - hit.t < ttl) return await hit.v;
+  const p = Promise.resolve().then(fn);
+  _cache.set(key, { t: Date.now(), v: p });
+  try { return await p; } catch (e) { if (_cache.get(key)?.v === p) _cache.delete(key); throw e; }
+}
+
+/* ---------------- 行情映射 ---------------- */
+function secidOf(code, market) {
+  if (market !== undefined && market !== null && market !== '') return `${market}.${code}`;
+  const c = String(code);
+  if (c.startsWith('6')) return '1.' + c;
+  if (c.startsWith('9') && c.length === 6 && !c.startsWith('92')) return '1.' + c;
+  // 上证 ETF/LOF/REITs 多为 5 开头（510/511/512/513/515/516/518/560/588 等），
+  // 深市基金 159/16 开头仍归 0；此前一律 0 会让持仓页的 ETF 报价全部丢失。
+  if (c.startsWith('5')) return '1.' + c;
+  return '0.' + c;
+}
+function mapQuote(o) {
+  if (!o) return null;
+  return {
+    code: o.f12, name: o.f14, market: o.f13,
+    price: num(o.f2), chg: num(o.f3), chgAmt: num(o.f4), vol: num(o.f5), amount: num(o.f6),
+    amp: num(o.f7), turnover: num(o.f8), pe: num(o.f9), volRatio: num(o.f10),
+    high: num(o.f15), low: num(o.f16), open: num(o.f17), prevClose: num(o.f18),
+    quoteDate: o.quoteDate || null,
+    mktCap: num(o.f20), floatCap: num(o.f21), mainIn: num(o.f62), mainPct: num(o.f184),
+    upCount: num(o.f104), downCount: num(o.f105), flatCount: num(o.f106),
+    leadStock: o.f128, leadCode: o.f140, industry: o.f100,
+    secid: (o.f13 !== undefined && o.f13 !== null && o.f13 !== '-') ? `${o.f13}.${o.f12}` : secidOf(o.f12),
+    raw: o,
+  };
+}
+async function sinaQuotes(fid, po, pz) {
+  const sort = fid === 'f6' ? 'amount' : fid === 'f8' ? 'turnoverratio' : fid === 'f5' ? 'volume' : 'changepercent';
+  const asc = po === 1 ? 0 : 1;
+  const j = await localJson(`/api/sina/rank?sort=${sort}&asc=${asc}&num=${Math.min(50, Math.max(5, pz))}`);
+  const list = (j?.data?.diff || []).map(mapQuote).filter(Boolean).map(x => ({ ...x, source: 'sina' }));
+  return { total: j?.data?.total || list.length, list };
+}
+async function txSectors(kind, pz, fid) {
+  const sort = fid === 'f62' ? 'f62' : fid === 'f6' ? 'f6' : 'f3';
+  const j = await localJson(`/api/tx/board?kind=${kind}&count=${Math.min(200, Math.max(5, pz))}&sort=${sort}`);
+  const list = (j?.data?.diff || []).map(o => ({
+    code: o.f12, name: o.f14, price: num(o.f2), chg: num(o.f3), chgAmt: num(o.f4),
+    amount: num(o.f6), turnover: num(o.f8), mainIn: num(o.f62),
+    mktCap: num(o.f20), floatCap: num(o.f21), upCount: num(o.f104), downCount: num(o.f105),
+    leadStock: o.f128, leadCode: o.f140, industry: o.f100,
+    secid: `90.${o.f12}`, source: 'tencent',
+  })).filter(x => x.name);
+  return list;
+}
+
+const QUOTE_FIELDS = 'f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f12,f13,f14,f15,f16,f17,f18,f20,f21,f62,f100,f104,f105,f106,f128,f140,f184';
+const SCREEN_FIELDS = 'f2,f3,f6,f8,f9,f10,f12,f13,f14,f20,f21,f62,f100';
+
+const API = {
+  async quotes(fs, opt = {}) {
+    const { pn = 1, pz = 100, fid = 'f3', po = 1, fields = QUOTE_FIELDS } = opt;
+    const path = `/clist/get?pn=${pn}&pz=${pz}&po=${po}&np=1&fltt=2&invt=2&fid=${fid}&fs=${fs}&fields=${fields}`;
+    return cached('q:' + path, 15000, async () => {
+      let r;
+      try {
+        try { r = await jsonp(PUSH + path, 'cb'); }
+        catch (e) { r = await jsonp(PUSH_DELAY + path, 'cb'); }
+      } catch (e) {
+        // 榜单类小数据量请求，东财 clist 断连时用新浪兜底
+        if (fs === A_FS && pz <= 50 && fid !== 'f62') {
+          try { return await sinaQuotes(fid, po, pz); } catch (e2) { /* 继续抛原错误 */ }
+        }
+        throw e;
+      }
+      return { total: r?.data?.total || 0, list: (r?.data?.diff || []).map(mapQuote).filter(Boolean) };
+    });
+  },
+
+  async ulist(secids, fields = 'f1,f2,f3,f4,f6,f12,f13,f14,f104,f105,f106') {
+    const path = `/ulist.np/get?fltt=2&invt=2&secids=${secids}&fields=${fields}`;
+    try {
+      let r;
+      try { r = await jsonp(PUSH + path, 'cb'); }
+      catch (e) { r = await jsonp(PUSH_DELAY + path, 'cb'); }
+      return (r?.data?.diff || []).map(mapQuote);
+    } catch (e) {
+      const tx = await tencentQuote(secids);
+      if (tx.length) return tx;
+      throw e;
+    }
+  },
+
+  async batchQuotes(secids) {
+    const list = Array.isArray(secids) ? secids : String(secids || '').split(',');
+    const codes = list.map(x => String(x || '').trim()).filter(Boolean);
+    if (!codes.length) return [];
+    const chunks = [];
+    for (let i = 0; i < codes.length; i += 100) chunks.push(codes.slice(i, i + 100));
+    const parts = await Promise.all(chunks.map(async chunk => {
+      const j = await localJson('/api/quote/batch?secids=' + encodeURIComponent(chunk.join(',')));
+      return j?.data || [];
+    }));
+    return parts.flat();
+  },
+
+  async boardKlineBatch(codes, lmt = 80) {
+    const list = (Array.isArray(codes) ? codes : String(codes || '').split(','))
+      .map(x => String(x || '').trim()).filter(Boolean);
+    if (!list.length) return {};
+    return await cached(`bk:${list.join(',')}:${lmt}`, 120000, async () => {
+      const j = await localJson(`/api/board/kline/batch?codes=${encodeURIComponent(list.join(','))}&lmt=${lmt}`);
+      if (!j?.data) throw new Error('板块日线批量为空');
+      return j.data;
+    });
+  },
+
+  async snapshotHome() {
+    return await localJson('/api/snapshot/home');
+  },
+
+  async snapshotMarketBar() {
+    return await localJson('/api/snapshot/marketbar');
+  },
+
+  indices() {
+    return cached('indices', 3000, async () => {
+      try {
+        const tx = await API.batchQuotes(INDICES.map(i => `${i.market}.${i.code}`).join(','));
+        if (tx.length >= 8) return tx;
+      } catch (e) { /* 腾讯批量失败，回退东财/新浪 */ }
+      return API.ulist(INDICES.map(i => `${i.market}.${i.code}`).join(','));
+    });
+  },
+
+  breadth() {
+    return localJson('/api/breadth');
+  },
+
+  kline(secid, klt = 101, lmt = 250) {
+    return cached(`k:${secid}:${klt}:${lmt}`, 30000, async () => {
+      const url = `${HIS}/stock/kline/get?secid=${secid}&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55,f56,f57&klt=${klt}&fqt=1&lmt=${lmt}&end=20500101`;
+      try {
+        const r = await jsonp(url, 'cb');
+        if (!r?.data?.klines?.length) throw new Error('K线为空');
+        return r.data.klines.map(s => {
+          const [date, open, close, high, low, vol, amount] = s.split(',');
+          return { date, open: +open, close: +close, high: +high, low: +low, vol: +vol, amount: +amount };
+        });
+      } catch (e) {
+        const bk = String(secid || '').startsWith('90.BK') ? String(secid).slice(3) : '';
+        if (bk) {
+          try { return await ftshareBoardKline(bk, lmt); }
+          catch (e2) { /* 第三源也失败，继续走腾讯/抛错 */ }
+        }
+        if (!txSymbol(secid)) throw e;
+        return await tencentKline(secid, klt, lmt);
+      }
+    });
+  },
+
+  indexKline(secid, klt = 101, lmt = 40) {
+    // 指数迷你走势优先走腾讯：东财 push2his 断连时避免 10 个请求各等 2.7 秒
+    return cached(`ik:${secid}:${klt}:${lmt}`, 300000, async () => {
+      try {
+        const rows = await tencentKline(secid, klt, lmt);
+        if (rows && rows.length) return rows;
+      } catch (e) { /* 腾讯失败再走原链路 */ }
+      return await API.kline(secid, klt, lmt);
+    });
+  },
+
+  trends(secid) {
+    return cached(`t:${secid}`, 20000, async () => {
+      const path = `/stock/trends2/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6,f7,f8&fields2=f51,f52,f53,f54,f55,f56,f57,f58&iscr=0&ndays=1`;
+      let r = null;
+      try { r = await jsonp(PUSH + path, 'cb'); }
+      catch (e) {
+        try { r = await jsonp(PUSH_DELAY + path, 'cb'); }
+        catch (e2) { if (txSymbol(secid)) return await tencentTrends(secid); throw e; }
+      }
+      if (!r?.data?.trends) return { prevClose: null, points: [] };
+      const points = r.data.trends.map(s => {
+        const a = s.split(',');
+        return { time: a[0].slice(11, 16), price: +a[2], avg: +a[7], vol: +a[5], amount: +a[6] };
+      });
+      return { prevClose: r.data.preClose, points };
+    });
+  },
+
+  async stock(secid) {
+    const fields = 'f43,f44,f45,f46,f47,f48,f57,f58,f60,f116,f117,f162,f167,f168,f169,f170';
+    const path = `/stock/get?secid=${secid}&fltt=2&invt=2&fields=${fields}`;
+    let d = null;
+    try {
+      let r = null;
+      try { r = await jsonp(PUSH + path, 'cb'); }
+      catch (e) { r = await jsonp(PUSH_DELAY + path, 'cb'); }
+      d = r?.data || null;
+    } catch (e) {
+      const tx = await tencentQuote([secid]);
+      if (tx[0]) {
+        return {
+          code: tx[0].code, name: tx[0].name, price: tx[0].price, high: tx[0].high, low: tx[0].low,
+          open: tx[0].open, vol: tx[0].vol, amount: tx[0].amount, prevClose: tx[0].prevClose,
+          mktCap: null, floatCap: null, pe: tx[0].pe, pb: null,
+          turnover: tx[0].turnover, chgAmt: tx[0].chgAmt, chg: tx[0].chg, secid,
+        };
+      }
+      throw e;
+    }
+    if (!d) return null;
+    return {
+      code: d.f57, name: d.f58, price: num(d.f43), high: num(d.f44), low: num(d.f45),
+      open: num(d.f46), vol: num(d.f47), amount: num(d.f48), prevClose: num(d.f60),
+      mktCap: num(d.f116), floatCap: num(d.f117), pe: num(d.f162), pb: num(d.f167),
+      turnover: num(d.f168), chgAmt: num(d.f169), chg: num(d.f170),
+      secid,
+    };
+  },
+
+  async search(kw) {
+    const token = 'D43BF722C8E33BDC906FB84D85E326E8';
+    const compact = String(kw || '').replace(/\s+/g, '').toLowerCase();
+    const aliasHit = !!SEARCH_ALIAS[compact];
+    const q = SEARCH_ALIAS[compact] || kw;
+    const url = `${SEARCH_API}?input=${encodeURIComponent(q)}&type=14&token=${token}&count=10`;
+    const r = await jsonp(url, 'cb');
+    let rows = r?.QuotationCodeTable?.Data || [];
+    if (aliasHit) {
+      const gold = rows.filter(x => ['XAU', 'HLAU'].includes(String(x.Code).toUpperCase()));
+      if (gold.length) rows = gold;
+    }
+    if (q !== kw) {
+      const idx = rows.findIndex(x => String(x.Code).toUpperCase() === 'XAU');
+      if (idx > 0) rows = [rows[idx], ...rows.filter((_, i) => i !== idx)];
+    }
+    return rows.map(x => ({
+      code: x.Code, name: x.Name, quoteId: x.QuoteID, market: x.MktNum,
+      classify: x.Classify, typeName: x.SecurityTypeName,
+    }));
+  },
+
+  async sectors(kind = 'industry', pz = 100, fid = 'f6') {
+    // 腾讯板块榜作为首选：批量一次返回，避免东财 clist 断连时等 6~12 秒
+    try {
+      const list = await txSectors(kind, pz, fid);
+      if (list.length) return list;
+    } catch (e) { /* 腾讯失败再试东财 */ }
+    return await API.sectorsEastmoney(kind, pz, fid);
+  },
+
+  // 相对轮动需要东财 BK 代码才能取板块日线，必须单独保留东财板块列表
+  async sectorsEastmoney(kind = 'industry', pz = 100, fid = 'f6') {
+    const fs = kind === 'concept' ? 'm:90+t:3' : 'm:90+t:2';
+    // 轮动只需要 BK 代码；先用腾讯板块名称做静态映射，通常 1 个请求即可，
+    // 避免东财 clist 断连时 10 多个 1.4 秒重试拖慢首次加载。
+    let mapped = [];
+    try {
+      const tx = await txSectors(kind, pz, fid);
+      mapped = tx.map(x => {
+        const code = BK_BY_NAME[x.name];
+        return code ? { ...x, code, source: 'tencent-map' } : null;
+      }).filter(Boolean);
+      if (mapped.length >= Math.min(24, pz)) return mapped;
+    } catch (e) { /* 腾讯失败再走东财 */ }
+    try {
+      const r = await API.quotes(fs, { pz, fid, fields: QUOTE_FIELDS });
+      if (r.list.length) return r.list.map(x => ({ ...x, source: 'eastmoney' }));
+    } catch (e) { /* 东财 clist 断连时返回腾讯映射结果 */ }
+    return mapped;
+  },
+
+  async boardStocks(bkCode, pz = 100) {
+    const code = String(bkCode || '');
+    if (code.startsWith('pt')) return await tencentBoardStocks(code, pz);
+    const r = await API.quotes(`b:${bkCode}`, { pz, fid: 'f6', fields: QUOTE_FIELDS });
+    return r.list;
+  },
+
+  async billboard(date) {
+    const filter = encodeURIComponent(`(TRADE_DATE='${date}')`);
+    const url = `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_DAILYBILLBOARD_DETAILSNEW&columns=ALL&pageNumber=1&pageSize=100&sortTypes=-1&sortColumns=BILLBOARD_NET_AMT&filter=${filter}&source=WEB&client=WEB`;
+    const r = await jsonp(url, 'callback');
+    return { total: r?.result?.pages ? r.result.pages * 100 : 0, data: r?.result?.data || [] };
+  },
+
+  async reports(qType, page = 1, days = 30) {
+    const end = guessTradeDate();
+    const begin = shiftDate(end, -days);
+    const fields = 'title,stockName,stockCode,orgName,publishDate,infoCode,industryName,researcher';
+    const url = `${REPORT_API}?pageSize=50&beginTime=${begin}&endTime=${end}&pageNo=${page}&qType=${qType}&code=*&industryCode=*&fields=${fields}`;
+    const r = await jsonp(url, 'cb');
+    return { hits: r?.hits || 0, data: r?.data || [] };
+  },
+
+  async news(size = 50, sortEnd = '') {
+    const url = `https://np-listapi.eastmoney.com/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=${sortEnd || ''}&pageSize=${size}&req_trace=${Date.now()}`;
+    const r = await jsonp(url, 'callback');
+    const d = r?.data || {};
+    return { list: d.fastNewsList || [], sortEnd: d.sortEnd || '' };
+  },
+
+  async ztPool(date) {
+    const day = String(date || '').replace(/-/g, '');
+    const url = `https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt&Pageindex=0&pagesize=300&sort=fbt:asc&date=${day}`;
+    const r = await jsonp(url, 'cb');
+    const d = r?.data || {};
+    return { count: d.tc || (d.pool ? d.pool.length : 0), list: d.pool || [] };
+  },
+
+  async dtPool(date) {
+    const day = String(date || '').replace(/-/g, '');
+    const url = `https://push2ex.eastmoney.com/getTopicDTPool?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt&Pageindex=0&pagesize=100&sort=fund:asc&date=${day}`;
+    const r = await jsonp(url, 'cb');
+    const d = r?.data || {};
+    return { count: d.tc || (d.pool ? d.pool.length : 0), list: d.pool || [] };
+  },
+};
+
+/* 全市场（筛选器用）：新浪服务端快照优先，东财只在备用时走 56 页 */
+let _fullCache = null, _fullAt = 0, _fullPromise = null;
+async function fullMarket(onProgress) {
+  if (_fullCache && Date.now() - _fullAt < 180000) return _fullCache;
+  if (_fullPromise) return _fullPromise;
+  _fullPromise = (async () => {
+    try {
+      const j = await localJson('/api/sina/all');
+      const all = (j?.data?.diff || []).map(mapQuote).filter(Boolean).map(x => ({ ...x, source: 'sina' }));
+      if (!all.length) throw new Error('新浪全市场快照为空');
+      _fullCache = all; _fullAt = Date.now();
+      onProgress && onProgress(all.length, all.length);
+      return all;
+    } catch (e) {
+      // 新浪快照失败才回退东财；东财 clist 断连时不会先白等超时
+      onProgress && onProgress(0, 0);
+      try {
+        const first = await API.quotes(A_FS, { pn: 1, pz: 100, fid: 'f3', fields: SCREEN_FIELDS });
+        const total = first.total || 0;
+        const pages = Math.max(1, Math.ceil(total / 100));
+        const all = [...first.list];
+        onProgress && onProgress(all.length, total);
+        for (let start = 2; start <= pages; start += 8) {
+          const batch = [];
+          for (let p = start; p < Math.min(start + 8, pages + 1); p++) {
+            batch.push(API.quotes(A_FS, { pn: p, pz: 100, fid: 'f3', fields: SCREEN_FIELDS }));
+          }
+          const res = await Promise.all(batch);
+          res.forEach(r => all.push(...r.list));
+          onProgress && onProgress(all.length, total);
+        }
+        _fullCache = all; _fullAt = Date.now();
+        return all;
+      } catch (e2) {
+        throw e;
+      }
+    }
+  })().finally(() => { _fullPromise = null; });
+  return _fullPromise;
+}
+
+/* ---------------- 图表 ---------------- */
+const chartInstances = {};
+function getChart(id) {
+  const dom = document.getElementById(id);
+  if (!dom || typeof echarts === 'undefined') return null;
+  let c = chartInstances[id];
+  // 直接重渲染页面（如热力图切换行业/概念）时 DOM 已换新，
+  // 旧 ECharts 实例还绑在被移除的节点上，必须销毁重建，否则新容器没有 canvas。
+  if (c && !c.isDisposed() && c.getDom() !== dom) {
+    try { c.dispose(); } catch (e) { }
+    delete chartInstances[id];
+    c = null;
+  }
+  if (!c || c.isDisposed()) {
+    c = echarts.init(dom, null, { renderer: 'canvas' });
+    chartInstances[id] = c;
+  }
+  return c;
+}
+function setChart(id, option) {
+  const c = getChart(id);
+  if (!c) return null;
+  c.setOption(option, true);
+  return c;
+}
+function disposeAllCharts() {
+  Object.keys(chartInstances).forEach(k => { try { chartInstances[k].dispose(); } catch (e) { } delete chartInstances[k]; });
+}
+window.addEventListener('resize', debounce(() => { Object.values(chartInstances).forEach(c => { try { c.resize(); } catch (e) { } }); }, 200));
+
+const AXIS = {
+  axisLine: { lineStyle: { color: '#263043' } },
+  axisTick: { show: false },
+  axisLabel: { color: '#7f8b9f', fontSize: 10 },
+  splitLine: { lineStyle: { color: '#18202d' } },
+};
+const TOOLTIP = {
+  trigger: 'axis',
+  backgroundColor: 'rgba(14,20,30,.95)',
+  borderColor: '#2b374a',
+  textStyle: { color: '#dfe6f2', fontSize: 11 },
+  axisPointer: { lineStyle: { color: '#3b4b67' }, crossStyle: { color: '#3b4b67' } },
+};
+function baseOption(extra) {
+  return Object.assign({
+    backgroundColor: 'transparent',
+    animation: false,
+    textStyle: { color: '#cfd7e5', fontSize: 11 },
+    grid: { left: 10, right: 12, top: 24, bottom: 8, containLabel: true },
+  }, extra || {});
+}
+
+/* ---------------- UI ---------------- */
+function toast(msg, type = '') {
+  const root = $('#toastRoot');
+  if (!root) return;
+  const el = document.createElement('div');
+  el.className = 'toast ' + type;
+  el.textContent = msg;
+  root.appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .25s'; setTimeout(() => el.remove(), 260); }, 2600);
+}
+function loadingHtml(text = '正在加载数据…') { return `<div class="loading">${esc(text)}</div>`; }
+function emptyHtml(text = '暂无数据') { return `<div class="empty">${esc(text)}</div>`; }
+function errHtml(msg, view) {
+  return `<div class="empty">加载失败：${esc(msg)}<br><button class="btn" onclick="go('${view}')">重新加载</button></div>`;
+}
+function openModal(inner, extraClass = '') {
+  $('#modalRoot').innerHTML = `<div class="modal-mask" onclick="if(event.target===this)closeModal()"><div class="modal ${extraClass}">${inner}</div></div>`;
+}
+function closeModal() { $('#modalRoot').innerHTML = ''; }
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); hideSearch(); } });
+
+/* ---------------- 自选 ---------------- */
+function watchList() { return Store.get('watchlist', []); }
+function isWatched(code) { return watchList().some(x => x.code === code); }
+function watchToggle(item) {
+  const list = watchList();
+  const idx = list.findIndex(x => x.code === item.code);
+  let added = false;
+  if (idx >= 0) list.splice(idx, 1); else { list.unshift({ code: item.code, name: item.name, secid: item.secid }); added = true; }
+  Store.set('watchlist', list.slice(0, 200));
+  $$('[data-watch-code="' + item.code + '"]').forEach(b => {
+    b.textContent = added ? '★ 已自选' : '☆ 加自选';
+    b.classList.toggle('primary', added);
+  });
+  toast(added ? `已加入自选：${item.name}` : `已移出自选：${item.name}`, added ? 'ok' : '');
+  return added;
+}
+
+/* ---------------- 搜索 ---------------- */
+let _searchSeq = 0;
+function hideSearch() { const p = $('#searchPop'); if (p) p.classList.remove('show'); }
+function initSearch() {
+  const input = $('#globalSearch');
+  const pop = $('#searchPop');
+  if (!input || !pop) return;
+  const run = debounce(async () => {
+    const kw = input.value.trim();
+    if (!kw) { pop.classList.remove('show'); return; }
+    const seq = ++_searchSeq;
+    try {
+      const rows = await API.search(kw);
+      if (seq !== _searchSeq) return;
+      if (!rows.length) { pop.innerHTML = '<div class="empty-mini">没有找到匹配结果</div>'; pop.classList.add('show'); return; }
+      pop.innerHTML = rows.map((r, i) => {
+        const secid = r.quoteId || secidOf(r.code);
+        return `<div class="search-item" data-i="${i}" data-code="${esc(r.code)}" data-name="${esc(r.name)}" data-secid="${esc(secid)}" data-classify="${esc(r.classify)}">
+          <strong>${esc(r.name)}</strong><span>${esc(r.typeName || r.classify || '')}</span><span class="si-code">${esc(r.code)}</span>
+        </div>`;
+      }).join('');
+      pop.classList.add('show');
+      $$('.search-item', pop).forEach(el => el.onclick = () => {
+        hideSearch();
+        const code = el.dataset.code, name = el.dataset.name, secid = el.dataset.secid;
+        const cl = el.dataset.classify || '';
+        if (cl === 'Index' || /^1\.000|^0\.399/.test(secid)) { go('market', { secid }); return; }
+        if (String(code).startsWith('BK')) { go('heatmap', { board: code, name }); return; }
+        openStock({ code, name, secid, price: null, chg: null });
+      });
+    } catch (e) {
+      if (seq === _searchSeq) { pop.innerHTML = `<div class="empty-mini">搜索失败：${esc(e.message)}</div>`; pop.classList.add('show'); }
+    }
+  }, 280);
+  input.addEventListener('input', run);
+  input.addEventListener('focus', () => { if (input.value.trim()) pop.classList.add('show'); });
+  document.addEventListener('click', e => { if (!e.target.closest('.search-wrap')) hideSearch(); });
+}
+
+/* ---------------- 个股详情 ---------------- */
+async function openStock(q) {
+  const secid = q.secid || secidOf(q.code, q.market);
+  const name = q.name || ('股票 ' + q.code);
+  openModal(`
+    <div class="modal-head">
+      <div><div class="mname">${esc(name)}</div><div class="mcode">${esc(q.code)} · ${esc(secid)}</div></div>
+      <span class="mprice" id="smPrice">--</span><span class="mchg" id="smChg">--</span>
+      <span class="spacer"></span>
+      <button class="btn" data-watch-code="${esc(q.code)}" id="smWatch" onclick="watchToggle({code:'${esc(q.code)}',name:'${esc(name)}',secid:'${esc(secid)}'})">${isWatched(q.code) ? '★ 已自选' : '☆ 加自选'}</button>
+      <button class="btn" onclick="openPositionEditor({code:'${esc(q.code)}',name:'${esc(name)}',secid:'${esc(secid)}'})">＋ 记录持仓</button>
+      <button class="modal-close" onclick="closeModal()">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="modal-stats" id="smStats"><span class="dim">加载行情…</span></div>
+      <div class="modal-tabs">
+        <div class="seg" id="smTabs">
+          <button class="active" data-t="trend">分时</button><button data-t="day">日K</button><button data-t="week">周K</button>
+        </div>
+        <span class="spacer"></span><span class="dim" style="font-size:10px">数据：东方财富公开接口</span>
+      </div>
+      <div id="stockModalChart"></div>
+    </div>`);
+  if (isWatched(q.code)) $('#smWatch')?.classList.add('primary');
+
+  let stats = null;
+  try { stats = await API.stock(secid); } catch (e) { }
+  if (stats) {
+    if (!$('#smPrice')) return;
+    $('#smPrice').textContent = fmt(stats.price);
+    $('#smPrice').className = 'mprice ' + cls(stats.chg);
+    $('#smChg').textContent = `${fmtSigned(stats.chgAmt)}  ${fmtPct(stats.chg)}`;
+    $('#smChg').className = 'mchg ' + cls(stats.chg);
+    const items = [
+      ['今开', fmt(stats.open), cls(stats.open - stats.prevClose)],
+      ['最高', fmt(stats.high), cls(stats.high - stats.prevClose)],
+      ['最低', fmt(stats.low), cls(stats.low - stats.prevClose)],
+      ['昨收', fmt(stats.prevClose), ''],
+      ['成交额', fmtAmt(stats.amount), ''],
+      ['换手率', fmt(stats.turnover) + '%', ''],
+      ['市盈率', fmt(stats.pe), ''],
+      ['流通市值', fmtAmt(stats.floatCap), ''],
+    ];
+    $('#smStats').innerHTML = items.map(([l, v, c]) => `<div class="modal-stat"><label>${l}</label><b class="${c}">${v}</b></div>`).join('');
+  }
+  const tabs = $('#smTabs');
+  if (tabs) {
+    $$('button', tabs).forEach(b => b.onclick = () => {
+      $$('button', tabs).forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+      drawStockChart(secid, b.dataset.t);
+    });
+  }
+  drawStockChart(secid, 'trend');
+}
+
+async function drawStockChart(secid, type) {
+  try {
+    if (type === 'trend') {
+      const t = await API.trends(secid);
+      if (!t.points.length) { setChart('stockModalChart', baseOption({ title: { text: '暂无分时数据', left: 'center', top: 'middle', textStyle: { color: '#6f7b8e', fontSize: 12 } } })); return; }
+      const pre = t.prevClose;
+      const hasAvg = t.points.some(p => +p.avg > 0);
+      setChart('stockModalChart', baseOption({
+        tooltip: Object.assign({}, TOOLTIP, { formatter: p => `${p[0].axisValue}<br>价格 ${fmt(p[0].data)}${p[1] ? `<br>均价 ${fmt(p[1].data)}` : ''}` }),
+        grid: { left: 10, right: 12, top: 20, bottom: 24, containLabel: true },
+        xAxis: { type: 'category', data: t.points.map(p => p.time), boundaryGap: false, axisLabel: { color: '#7f8b9f', fontSize: 9, interval: 59 }, axisLine: { lineStyle: { color: '#263043' } }, splitLine: { show: false } },
+        yAxis: { type: 'value', scale: true, axisLabel: { color: '#7f8b9f', fontSize: 10 }, splitLine: { lineStyle: { color: '#18202d' } } },
+        series: [
+          { name: '价格', type: 'line', data: t.points.map(p => p.price), showSymbol: false, lineStyle: { color: '#ef4d4d', width: 1.4 }, areaStyle: { color: 'rgba(239,77,77,.08)' }, markLine: pre ? { silent: true, symbol: 'none', data: [{ yAxis: pre }], lineStyle: { color: '#4a5568', type: 'dashed' }, label: { color: '#7f8b9f', formatter: '昨收 ' + fmt(pre), fontSize: 9, position: 'insideEndTop' } } : undefined },
+          ...(hasAvg ? [{ name: '均价', type: 'line', data: t.points.map(p => p.avg), showSymbol: false, lineStyle: { color: '#f0b429', width: 1, opacity: .8 } }] : []),
+        ],
+      }));
+    } else {
+      const klt = type === 'week' ? 102 : 101;
+      const rows = await API.kline(secid, klt, 180);
+      if (!rows.length) { toast('暂无K线数据', 'err'); return; }
+      const dates = rows.map(r => r.date), closes = rows.map(r => r.close);
+      const ma = (n) => closes.map((_, i) => i < n - 1 ? null : +(closes.slice(i - n + 1, i + 1).reduce((a, b) => a + b, 0) / n).toFixed(3));
+      const series = [
+        { name: 'K线', type: 'candlestick', data: rows.map(r => [r.open, r.close, r.low, r.high]), itemStyle: { color: '#ef4d4d', color0: '#17b579', borderColor: '#ef4d4d', borderColor0: '#17b579' }, barMaxWidth: 12 },
+        { name: 'MA5', type: 'line', data: ma(5), showSymbol: false, lineStyle: { width: 1, color: '#f0b429' } },
+        { name: 'MA20', type: 'line', data: ma(20), showSymbol: false, lineStyle: { width: 1, color: '#4c8dff' } },
+        { name: 'MA60', type: 'line', data: ma(60), showSymbol: false, lineStyle: { width: 1, color: '#a78bfa' } },
+        { name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: rows.map(r => r.vol), itemStyle: { color: '#3a5d8f' }, barMaxWidth: 8 },
+      ];
+      setChart('stockModalChart', baseOption({
+        tooltip: Object.assign({}, TOOLTIP, {
+          formatter: p => {
+            const k = p.find(x => x.seriesName === 'K线');
+            if (!k) return '';
+            const d = rows[k.dataIndex];
+            return `${d.date}<br>开 ${fmt(d.open)} 收 ${fmt(d.close)}<br>高 ${fmt(d.high)} 低 ${fmt(d.low)}<br>量 ${fmtVol(d.vol)}`;
+          }
+        }),
+        axisPointer: { link: [{ xAxisIndex: 'all' }] },
+        grid: [{ left: 10, right: 12, top: 18, height: '58%', containLabel: true }, { left: 10, right: 12, top: '72%', height: '16%', containLabel: true }],
+        xAxis: [
+          { type: 'category', data: dates, boundaryGap: true, axisLine: AXIS.axisLine, axisLabel: { show: false }, splitLine: { show: false } },
+          { type: 'category', gridIndex: 1, data: dates, boundaryGap: true, axisLine: AXIS.axisLine, axisLabel: { show: false }, splitLine: { show: false } },
+        ],
+        yAxis: [
+          { scale: true, gridIndex: 0, axisLabel: { color: '#7f8b9f', fontSize: 10 }, splitLine: { lineStyle: { color: '#18202d' } }, axisLine: { show: false } },
+          { gridIndex: 1, axisLabel: { show: false }, splitLine: { show: false }, axisLine: { show: false } },
+        ],
+        dataZoom: [{ type: 'inside', xAxisIndex: [0, 1], start: 45, end: 100 }],
+        series,
+      }));
+    }
+  } catch (e) { toast('图表加载失败：' + e.message, 'err'); }
+}

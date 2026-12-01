@@ -1,0 +1,28 @@
+# Python
+.venv/
+.venv-build/
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Build output
+build/pyinstaller/
+dist/
+*.spec.bak
+
+# Runtime data
+server/logs/
+server/server.pid
+*.log
+.testdata/
+
+# Local screenshots and audit artifacts
+screenshots/
+_*.py
+_*.html
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
