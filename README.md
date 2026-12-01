@@ -60,7 +60,7 @@ v1.1.0 新增“持仓”模块，并修好了 5 开头上海 ETF/LOF 的代码�
 
 ### 方式一：Windows 便携版
 
-1. 从 [Releases](https://github.com/cuteFxt/shanzhajuan-terminal/releases) 下载 `山楂卷终端_win64_便携版.zip`。仓库的 `releases/` 目录也保留了本次构建的同一份 ZIP 和 `SHA256.txt`。
+1. 从 [Releases](https://github.com/cuteFxt/shanzhajuan-terminal/releases) 下载 `shanzhajuan-terminal_win64_portable.zip`。仓库的 `releases/` 目录也保留了本次构建的同一份 ZIP 和 `SHA256.txt`。
 2. 解压后双击 `山楂卷终端.exe`，不需要安装 Python。
 3. 首次启动会在 `%LOCALAPPDATA%\山楂卷终端` 创建可写数据目录；日志、SQLite 和 pid 文件都在这里。
 4. 程序使用 Edge `--app` 应用窗口，服务固定在本机 `127.0.0.1:8765`。关闭窗口后服务仍在托盘，右键托盘图标选“退出”才会完全退出。
@@ -68,7 +68,7 @@ v1.1.0 新增“持仓”模块，并修好了 5 开头上海 ETF/LOF 的代码�
 校验下载包：
 
 ```powershell
-Get-FileHash .\山楂卷终端_win64_便携版.zip -Algorithm SHA256
+Get-FileHash .\shanzhajuan-terminal_win64_portable.zip -Algorithm SHA256
 # 对照 releases/SHA256.txt
 ```
 

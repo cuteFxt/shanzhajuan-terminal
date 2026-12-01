@@ -33,7 +33,7 @@
 
 ### 构建产物
 
-- 便携包：`releases/山楂卷终端_win64_便携版.zip`
+- 便携包：`releases/shanzhajuan-terminal_win64_portable.zip`
 - 大小：`24,744,111` 字节
 - SHA256：`E2941255B7C1513CAF802AC0741B9925F5BEE9F958B1D783B9AA0E3D02D92226`
 - 同目录 `releases/SHA256.txt` 可直接用于校验。

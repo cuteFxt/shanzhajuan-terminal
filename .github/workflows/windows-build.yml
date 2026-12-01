@@ -33,12 +33,30 @@ jobs:
           path: dist/*.zip
           retention-days: 30
 
+      - name: Stage verified release package
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          Copy-Item 'releases/shanzhajuan-terminal_win64_portable.zip' 'dist/shanzhajuan-terminal_win64_portable.zip' -Force
+          Copy-Item 'releases/SHA256.txt' 'dist/SHA256.txt' -Force
+
+      - name: Remove old release assets
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete-asset "${{ github.ref_name }}" _win64_.zip --yes 2>$null
+          gh release delete-asset "${{ github.ref_name }}" SHA256.txt --yes 2>$null
+          exit 0
+
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/*.zip
+            dist/shanzhajuan-terminal_win64_portable.zip
             dist/SHA256.txt
           body_path: CHANGELOG.md
+          overwrite_files: true
           fail_on_unmatched_files: true
