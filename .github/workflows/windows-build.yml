@@ -40,8 +40,9 @@ jobs:
           files: |
             dist/*.zip
             dist/SHA256.txt
-          body_path: RELEASE_NOTES_v1.4.2.md
+          body_path: RELEASE_NOTES_v1.4.3.md
           overwrite_files: true
           fail_on_unmatched_files: true
+
 
 

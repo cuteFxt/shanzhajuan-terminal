@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import datetime as dt
 import json
 import logging
@@ -18,6 +19,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import threading
 import time
 from contextlib import asynccontextmanager, contextmanager
 from logging.handlers import RotatingFileHandler
@@ -31,7 +33,123 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-APP_VERSION = "1.4.2"
+APP_VERSION = "1.4.3"
+
+# 必须在创建任何窗口前声明 DPI 感知，否则 150% 缩放下 GetSystemMetrics 只返回逻辑尺寸。
+if os.name == "nt":
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        except Exception:
+            pass
+
+
+_IMMERSED_LOCK = threading.Lock()
+_IMMERSED_WINDOWS: dict[int, tuple[tuple[int, int, int, int], int, int, bool]] = {}
+
+
+def _win_title(hwnd: int) -> str:
+    """读取 Win32 顶层窗口标题。"""
+    user32 = ctypes.windll.user32
+    length = int(user32.GetWindowTextLengthW(hwnd))
+    buf = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(hwnd, buf, length + 1)
+    return buf.value
+
+
+def _find_app_window() -> int:
+    """优先取前台窗口，其次取面积最大的“山楂卷”窗口。"""
+    user32 = ctypes.windll.user32
+    fg = int(user32.GetForegroundWindow())
+    if fg and "山楂卷" in _win_title(fg):
+        return fg
+    candidates: list[tuple[int, int]] = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def enum_proc(hwnd: int, _lparam: int) -> bool:
+        hwnd = int(hwnd)
+        if user32.IsWindowVisible(hwnd) and "山楂卷" in _win_title(hwnd):
+            rect = ctypes.create_string_buffer(16)
+            user32.GetWindowRect(hwnd, rect)
+            r = ctypes.cast(rect, ctypes.POINTER(ctypes.c_long))
+            candidates.append((abs(int(r[2] - r[0])) * abs(int(r[3] - r[1])), hwnd))
+        return True
+
+    user32.EnumWindows(enum_proc, 0)
+    return max(candidates)[1] if candidates else 0
+
+
+def _set_app_immersion(on: bool) -> tuple[bool, int]:
+    """用 Win32 把 Edge 应用窗口铺满屏幕并置顶，覆盖 Windows 任务栏。
+
+    进入时保存窗口位置和样式，退出时原样恢复；只操作标题含“山楂卷”的窗口。
+    """
+    if os.name != "nt":
+        return False, 0
+    # 尽量让 GetSystemMetrics 返回物理像素；失败时仍按系统当前 DPI 处理。
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        except Exception:
+            pass
+    user32 = ctypes.windll.user32
+    user32.SetWindowPos.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+    ]
+    user32.SetWindowPos.restype = ctypes.c_bool
+    with _IMMERSED_LOCK:
+        hwnd = _find_app_window()
+        if not hwnd:
+            return False, 0
+        if on:
+            if hwnd in _IMMERSED_WINDOWS:
+                return True, hwnd
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE：最大化窗口不响应 SetWindowPos
+            rect = ctypes.create_string_buffer(16)
+            user32.GetWindowRect(hwnd, rect)
+            r = ctypes.cast(rect, ctypes.POINTER(ctypes.c_long))
+            saved_rect = (int(r[0]), int(r[1]), int(r[2]), int(r[3]))
+            style = int(user32.GetWindowLongPtrW(hwnd, -16))
+            exstyle = int(user32.GetWindowLongPtrW(hwnd, -20))
+            maximized = bool(style & 0x01000000)
+            _IMMERSED_WINDOWS[hwnd] = (saved_rect, style, exstyle, maximized)
+            try:
+                scale = float(user32.GetDpiForWindow(hwnd)) / 96.0
+            except Exception:
+                scale = 1.0
+            # Edge --app 自绘标题栏约 25 DIP；把窗口向上移出这段，页面内容从屏幕顶端开始。
+            titlebar = max(0, int(round(25 * scale)))
+            # 去掉标题栏、边框和最大化标志，并改为 WS_POPUP，避免被工作区高度限制。
+            borderless = (style & ~(
+                0x00C00000 | 0x00040000 | 0x00080000 | 0x00020000 | 0x00010000 | 0x01000000
+            )) | 0x80000000
+            user32.SetWindowLongPtrW(hwnd, -16, borderless)
+            user32.ShowWindow(hwnd, 9)
+            width = int(user32.GetSystemMetrics(0))
+            height = int(user32.GetSystemMetrics(1))
+            user32.SetWindowPos(
+                hwnd, ctypes.c_void_p(-1), 0, -titlebar, width, height + titlebar, 0x0020 | 0x0040
+            )
+            user32.SetForegroundWindow(hwnd)
+            return True, hwnd
+
+        saved = _IMMERSED_WINDOWS.pop(hwnd, None)
+        if saved is None and _IMMERSED_WINDOWS:
+            hwnd, saved = next(iter(_IMMERSED_WINDOWS.items()))
+            _IMMERSED_WINDOWS.pop(hwnd, None)
+        if saved is None:
+            return True, hwnd
+        left, top, right, bottom = saved[0]
+        user32.SetWindowLongPtrW(hwnd, -16, saved[1])
+        user32.SetWindowLongPtrW(hwnd, -20, saved[2])
+        user32.SetWindowPos(hwnd, ctypes.c_void_p(-2), left, top, max(1, right - left), max(1, bottom - top), 0x0020 | 0x0040)
+        user32.ShowWindow(hwnd, 3 if saved[3] else 9)  # 原来最大化就恢复最大化，否则普通窗口
+        return True, hwnd
 
 
 def _asset_dir() -> Path:
@@ -897,6 +1015,21 @@ async def health() -> dict[str, Any]:
     }
 
 
+@app.post("/api/window/immerse")
+async def window_immerse(payload: dict[str, Any]) -> dict[str, Any]:
+    """进入/退出操作系统级霸屏；只对标题含“山楂卷”的窗口生效。"""
+    on = bool(payload.get("on", True))
+    try:
+        ok, hwnd = await asyncio.to_thread(_set_app_immersion, on)
+    except Exception as exc:
+        log.warning("窗口霸屏失败: %s", exc)
+        raise HTTPException(500, f"窗口霸屏失败: {exc}") from exc
+    if not ok:
+        raise HTTPException(404, "未找到山楂卷窗口")
+    screen = [int(ctypes.windll.user32.GetSystemMetrics(0)), int(ctypes.windll.user32.GetSystemMetrics(1))] if os.name == "nt" else [0, 0]
+    return {"ok": True, "on": on, "hwnd": hwnd, "screen": screen}
+
+
 @app.post("/api/app/quit")
 async def app_quit() -> dict[str, Any]:
     """桌面模式下的退出入口；普通 uvicorn 模式没有回调。"""
@@ -1358,6 +1491,7 @@ def _main() -> None:
 
 if __name__ == "__main__":
     _main()
+
 
 
 

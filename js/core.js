@@ -1234,21 +1234,39 @@ function setKlineFullscreenUi(panel, on) {
   const any = document.querySelector('.kline-panel.kline-fullscreen');
   document.body.classList.toggle('kline-fs-open', !!any);
 }
-function toggleKlineFullscreen(panelId, chartId) {
+async function setNativeImmersion(on) {
+  try {
+    const res = await fetch('/api/window/immerse', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ on: !!on }),
+    });
+    return res.ok;
+  } catch (e) {
+    return false;
+  }
+}
+async function toggleKlineFullscreen(panelId, chartId) {
   const panel = document.getElementById(panelId);
   if (!panel) return;
   const on = !panel.classList.contains('kline-fullscreen');
   panel.classList.toggle('kline-fullscreen', on);
   setKlineFullscreenUi(panel, on);
   if (on) {
-    // 真正进入浏览器全屏，连任务栏一起让位；失败时仍保留窗口内霸屏。
-    try {
-      if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
-        document.documentElement.requestFullscreen().catch(() => {});
-      }
-    } catch (e) { /* 浏览器不支持时忽略 */ }
-  } else if (document.fullscreenElement) {
-    try { document.exitFullscreen().catch(() => {}); } catch (e) { }
+    // 优先进操作系统级霸屏，铺满并盖住任务栏；失败时退回浏览器 Fullscreen。
+    const osOk = await setNativeImmersion(true);
+    if (!osOk) {
+      try {
+        if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+          document.documentElement.requestFullscreen().catch(() => {});
+        }
+      } catch (e) { /* 浏览器不支持时忽略 */ }
+    }
+  } else {
+    await setNativeImmersion(false);
+    if (document.fullscreenElement) {
+      try { document.exitFullscreen().catch(() => {}); } catch (e) { }
+    }
   }
   setTimeout(() => {
     const chart = getChart(chartId);
@@ -1258,14 +1276,23 @@ function toggleKlineFullscreen(panelId, chartId) {
 document.addEventListener('fullscreenchange', () => {
   if (document.fullscreenElement) return;
   const panel = document.querySelector('.kline-panel.kline-fullscreen');
+  if (panel) {
+    panel.classList.remove('kline-fullscreen');
+    setKlineFullscreenUi(panel, false);
+    const chartId = panel.querySelector('.kline-chart')?.id;
+    setTimeout(() => {
+      const chart = chartId ? getChart(chartId) : null;
+      if (chart) chart.resize();
+    }, 120);
+  }
+  setNativeImmersion(false);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  const panel = document.querySelector('.kline-panel.kline-fullscreen');
   if (!panel) return;
-  panel.classList.remove('kline-fullscreen');
-  setKlineFullscreenUi(panel, false);
   const chartId = panel.querySelector('.kline-chart')?.id;
-  setTimeout(() => {
-    const chart = chartId ? getChart(chartId) : null;
-    if (chart) chart.resize();
-  }, 120);
+  toggleKlineFullscreen(panel.id, chartId);
 });
 function activeKlineContext() {
   if ($('#stockModalChart')) return _klineCtx.get('stockModalChart') || null;
