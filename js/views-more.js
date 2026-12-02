@@ -4,39 +4,60 @@
    ============================================================ */
 
 /* ---------------- 投研 ---------------- */
-let _researchState = { qType: 0, page: 1, days: 30 };
+let _researchState = { tab: 'reports', qType: 0, page: 1, days: 30, boardCode: '', boardName: '' };
 
 async function viewResearch(state = {}) {
-  const token = SZJ.token;
   _researchState = Object.assign({}, _researchState, state);
-  const { qType, page, days } = _researchState;
   viewRoot.innerHTML = `
-    <div class="view-title"><h2>投研</h2><p>东方财富研究报告 · 个股 / 行业 / 策略</p></div>
+    <div class="view-title"><h2>投研</h2><p>研报 / 行业图谱 / 板块龙头 / 估值快照</p></div>
     <div class="toolbar">
+      <div class="seg" id="resMainTabs">
+        <button data-tab="reports" class="${_researchState.tab === 'reports' ? 'active' : ''}">研报</button>
+        <button data-tab="map" class="${_researchState.tab === 'map' ? 'active' : ''}">行业图谱</button>
+        <button data-tab="leaders" class="${_researchState.tab === 'leaders' ? 'active' : ''}">板块龙头</button>
+        <button data-tab="valuation" class="${_researchState.tab === 'valuation' ? 'active' : ''}">估值快照</button>
+      </div>
+      <span class="spacer"></span>
+      <span class="result-meta" id="resMeta">加载中…</span>
+    </div>
+    <div id="resBody"></div>`;
+  $$('#resMainTabs button').forEach(b => b.onclick = () => viewResearch({ tab: b.dataset.tab }));
+  await renderResearchTab(SZJ.token);
+}
+
+async function renderResearchTab(token) {
+  if (_researchState.tab === 'map') return renderResearchMap(token);
+  if (_researchState.tab === 'leaders') return renderResearchLeaders(token);
+  if (_researchState.tab === 'valuation') return renderResearchValuation();
+  return renderResearchReports(token);
+}
+
+async function renderResearchReports(token) {
+  const { qType, page, days } = _researchState;
+  const body = $('#resBody');
+  if (!body) return;
+  body.innerHTML = `
+    <div class="toolbar research-toolbar">
       <div class="seg" id="resTabs">
         <button data-q="0" class="${qType === 0 ? 'active' : ''}">个股研报</button>
         <button data-q="1" class="${qType === 1 ? 'active' : ''}">行业研报</button>
         <button data-q="2" class="${qType === 2 ? 'active' : ''}">策略报告</button>
       </div>
-      <select id="resDays" style="height:30px;background:#0c1119;border:1px solid var(--line2);border-radius:6px;color:var(--text);padding:0 8px">
+      <select id="resDays" class="mini-select">
         <option value="7" ${days === 7 ? 'selected' : ''}>近 7 天</option>
         <option value="30" ${days === 30 ? 'selected' : ''}>近 30 天</option>
         <option value="90" ${days === 90 ? 'selected' : ''}>近 90 天</option>
       </select>
-      <input id="resKeyword" placeholder="筛选标题 / 机构 / 标的" style="height:30px;width:220px;background:#0c1119;border:1px solid var(--line2);border-radius:6px;color:var(--text);padding:0 9px;outline:none">
-      <span class="spacer"></span>
-      <span class="result-meta" id="resMeta">加载中…</span>
+      <input id="resKeyword" class="mini-input" placeholder="筛选标题 / 机构 / 标的">
     </div>
     <div class="panel">
       <div class="panel-head"><h3>研报列表</h3><span class="sub">点击右侧按钮打开 PDF 原文</span></div>
       <div class="panel-body no-pad"><div class="research-list" id="resList">${loadingHtml()}</div></div>
       <div class="research-pager" id="resPager"></div>
     </div>`;
-
   $$('#resTabs button').forEach(b => b.onclick = () => viewResearch({ qType: +b.dataset.q, page: 1 }));
   $('#resDays').onchange = e => viewResearch({ days: +e.target.value, page: 1 });
   $('#resKeyword').oninput = debounce(() => renderResearchList(), 200);
-
   try {
     const r = await API.reports(qType, page, days);
     if (token !== SZJ.token) return;
@@ -75,6 +96,116 @@ function renderResearchList() {
     <button class="btn small" ${_researchState.page >= pages ? 'disabled' : ''} onclick="viewResearch({page:${_researchState.page + 1}})">下一页</button>`;
 }
 
+async function renderResearchMap(token) {
+  const body = $('#resBody');
+  if (!body) return;
+  body.innerHTML = `<div class="panel"><div class="panel-head"><h3>行业图谱</h3><span class="sub">按行业涨跌幅排序 · 点击进入龙头</span></div><div class="panel-body"><div id="resMap" class="research-map">${loadingHtml()}</div></div></div>`;
+  try {
+    const list = await API.sectors('industry', 100, 'f3');
+    if (token !== SZJ.token || !$('#resMap')) return;
+    _researchState.sectorList = list;
+    $('#resMeta').textContent = `${list.length} 个行业板块 · 行情快照`;
+    $('#resMap').innerHTML = list.slice(0, 90).map((s, i) => `
+      <div class="res-map-row" onclick="viewResearch({tab:'leaders',boardCode:'${esc(s.code)}',boardName:'${esc(s.name)}'})">
+        <span class="rank-badge ${i < 3 ? 'top' : ''}">${i + 1}</span>
+        <span class="res-map-name">${esc(s.name)}</span>
+        <span class="res-map-bar"><i style="width:${Math.min(100, Math.max(2, 50 + (+s.chg || 0) * 5))}%;background:${(+s.chg || 0) >= 0 ? '#ef4d4d' : '#17b579'}"></i></span>
+        <b class="${cls(s.chg)}">${fmtPct(s.chg)}</b>
+        <span class="dim">${fmtAmt(s.amount)}</span>
+        <span class="tag">${s.upCount == null ? '--' : s.upCount + '涨'}</span>
+      </div>`).join('');
+  } catch (e) {
+    if (token === SZJ.token) {
+      $('#resMap').innerHTML = emptyHtml('行业图谱加载失败：' + e.message);
+      $('#resMeta').textContent = '行业图谱加载失败';
+    }
+  }
+}
+
+async function renderResearchLeaders(token) {
+  const body = $('#resBody');
+  if (!body) return;
+  body.innerHTML = `<div class="panel"><div class="panel-head"><h3>板块龙头</h3><span class="sub">选择行业后查看成交额与涨幅居前个股</span><span class="spacer"></span><select id="resBoardSelect" class="mini-select"></select></div><div class="panel-body no-pad"><div id="resLeaders">${loadingHtml()}</div></div></div>`;
+  try {
+    const list = _researchState.sectorList || await API.sectors('industry', 100, 'f3');
+    _researchState.sectorList = list;
+    const sel = $('#resBoardSelect');
+    if (sel) sel.innerHTML = list.map(s => `<option value="${esc(s.code)}" data-name="${esc(s.name)}" ${s.code === _researchState.boardCode ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+    if (!_researchState.boardCode && list[0]) { _researchState.boardCode = list[0].code; _researchState.boardName = list[0].name; }
+    if (sel) {
+      sel.value = _researchState.boardCode;
+      sel.onchange = () => {
+        const opt = sel.selectedOptions[0];
+        viewResearch({ tab: 'leaders', boardCode: sel.value, boardName: opt?.dataset.name || '' });
+      };
+    }
+    const code = _researchState.boardCode;
+    if (!code) { $('#resLeaders').innerHTML = emptyHtml('暂无行业板块'); return; }
+    const rows = await API.boardStocks(code, 100);
+    if (token !== SZJ.token || !$('#resLeaders')) return;
+    $('#resMeta').textContent = `${_researchState.boardName || code} · ${rows.length} 只成分股`;
+    const top = rows.slice().sort((a, b) => (b.amount || 0) - (a.amount || 0)).slice(0, 20);
+    $('#resLeaders').innerHTML = `<table class="grid"><thead><tr><th style="width:20%">名称</th><th>最新</th><th>涨跌幅</th><th>成交额</th><th>换手</th><th>量比</th><th>主力净流入</th><th>操作</th></tr></thead><tbody>${top.map(s => `
+      <tr onclick="openStock({code:'${esc(s.code)}',name:'${esc(s.name)}',secid:'${esc(s.secid)}'})" style="cursor:pointer">
+        <td><div class="name"><span>${esc(s.name)}</span><span class="code">${esc(s.code)}</span></div></td>
+        <td class="num ${cls(s.chg)}">${fmt(s.price)}</td><td class="num ${cls(s.chg)}">${fmtPct(s.chg)}</td>
+        <td class="num">${fmtAmt(s.amount)}</td><td class="num">${fmt(s.turnover)}%</td><td class="num">${fmt(s.volRatio)}</td>
+        <td class="num ${cls(s.mainIn)}">${s.mainIn == null ? '--' : fmtAmt(s.mainIn)}</td>
+        <td><button class="btn small" onclick="event.stopPropagation();watchToggle({code:'${esc(s.code)}',name:'${esc(s.name)}',secid:'${esc(s.secid)}'})">${isWatched(s.code) ? '★' : '☆'} 自选</button></td>
+      </tr>`).join('')}</tbody></table>`;
+  } catch (e) {
+    if (token === SZJ.token) {
+      $('#resLeaders').innerHTML = emptyHtml('板块龙头加载失败：' + e.message);
+      $('#resMeta').textContent = '板块龙头加载失败';
+    }
+  }
+}
+
+function renderResearchValuation() {
+  const body = $('#resBody');
+  if (!body) return;
+  body.innerHTML = `<div class="panel"><div class="panel-head"><h3>估值快照</h3><span class="sub">输入代码读取行情估值与市值 · 财务明细待接入</span></div><div class="panel-body">
+    <div class="toolbar" style="margin:0 0 12px"><input id="resCode" class="mini-input" value="600519" maxlength="6" placeholder="6 位股票代码"><button class="btn primary" onclick="loadResearchValuation()">读取</button><span class="result-meta" id="resValMeta"></span></div>
+    <div id="resValStats" class="val-stat-grid">${emptyHtml('输入代码后点击读取')}</div>
+    <div id="resValChart" style="height:280px;margin-top:12px"></div>
+  </div></div>`;
+  loadResearchValuation();
+}
+
+async function loadResearchValuation() {
+  const code = ($('#resCode')?.value || '').trim();
+  if (!/^[0-9]{6}$/.test(code)) { toast('请输入 6 位股票代码', 'err'); return; }
+  const secid = secidOf(code);
+  const meta = $('#resValMeta');
+  if (meta) meta.textContent = '读取中…';
+  try {
+    const [q, k] = await Promise.all([API.stock(secid), API.kline(secid, 101, 120)]);
+    if (!$('#resValStats')) return;
+    const items = [
+      ['最新价', fmt(q.price), cls(q.chg)], ['涨跌幅', fmtPct(q.chg), cls(q.chg)],
+      ['总市值', fmtAmt(q.mktCap), ''], ['流通市值', fmtAmt(q.floatCap), ''],
+      ['市盈率 TTM', fmt(q.pe), ''], ['市净率', fmt(q.pb), ''],
+      ['换手率', fmt(q.turnover) + '%', ''], ['成交额', fmtAmt(q.amount), ''],
+      ['最高', fmt(q.high), cls(q.high - q.prevClose)], ['最低', fmt(q.low), cls(q.low - q.prevClose)],
+    ];
+    $('#resValStats').innerHTML = items.map(([l, v, c]) => `<div class="val-stat"><label>${l}</label><b class="${c}">${v}</b></div>`).join('');
+    if (meta) meta.textContent = `${q.name || code} · 行情估值快照`;
+    if (k.length) {
+      setChart('resValChart', baseOption({
+        tooltip: { trigger: 'axis', backgroundColor: 'rgba(14,20,30,.95)', borderColor: '#2b374a', textStyle: { color: '#dfe6f2', fontSize: 11 } },
+        grid: { left: 10, right: 12, top: 18, bottom: 12, containLabel: true },
+        xAxis: { type: 'category', data: k.map(r => r.date), axisLabel: { color: '#7f8b9f', fontSize: 9, interval: Math.max(1, Math.floor(k.length / 8)) }, axisLine: { lineStyle: { color: '#263043' } } },
+        yAxis: { type: 'value', scale: true, axisLabel: { color: '#7f8b9f', fontSize: 10 }, splitLine: { lineStyle: { color: '#18202d' } } },
+        series: [{ name: '收盘价', type: 'line', data: k.map(r => r.close), showSymbol: false, lineStyle: { color: '#f0b429', width: 1.3 }, areaStyle: { color: 'rgba(240,180,41,.07)' } }],
+      }));
+    }
+  } catch (e) {
+    if (meta) meta.textContent = '读取失败：' + e.message;
+    toast('估值快照读取失败：' + e.message, 'err');
+  }
+}
+
+/* ---------------- 回测 ---------------- */
 /* ---------------- 回测 ---------------- */
 function calcSMA(arr, n) {
   const out = Array(arr.length).fill(null);
@@ -152,15 +283,87 @@ async function viewBacktest() {
         </div>
       </div>
     </div>
-    <div id="btResult">${emptyHtml('设置参数后开始回测，结果会显示在这里')}</div>`;
+    <div id="btResult">${emptyHtml('设置参数后开始回测，结果会显示在这里')}</div>
+    <div class="panel bt-ai-panel">
+      <div class="panel-head"><h3>AI 策略助手</h3><span class="sub">本地规则解析 · 自动填参并执行回测</span><span class="spacer"></span><button class="link" onclick="clearBtChat()">清空对话</button></div>
+      <div class="panel-body">
+        <div class="bt-chat" id="btChat"></div>
+        <div class="bt-ask">
+          <textarea id="btAsk" placeholder="例如：600519 双均线 5/20，回测近两年；或 300750 MACD 金叉，近一年"></textarea>
+          <button class="btn primary" onclick="askBacktestAI()">发送并回测</button>
+        </div>
+        <div class="bt-suggest"><button class="chip" onclick="fillBtAsk('600519 双均线 5/20 近两年')">茅台双均线</button><button class="chip" onclick="fillBtAsk('300750 MACD 金叉 近一年')">宁德 MACD</button><button class="chip" onclick="fillBtAsk('002594 20日突破 近半年')">比亚迪突破</button></div>
+      </div>
+    </div>`;
 
   $('#btStrategy').onchange = () => updateBtParams();
   updateBtParams();
+  renderBtChat();
 }
 
 function updateBtParams() {
   const v = $('#btStrategy')?.value;
   $$('#btParams .field').forEach(f => { f.style.display = f.dataset.p === v ? '' : 'none'; });
+}
+
+/* ---------------- AI 策略助手（本地规则） ---------------- */
+let _btChat = Store.get('bt_chat', []);
+function renderBtChat() {
+  const box = $('#btChat');
+  if (!box) return;
+  if (!_btChat.length) _btChat = [{ role: 'bot', text: '告诉我代码、策略和区间，我会自动填好参数并跑一遍回测。支持双均线、突破、RSI、MACD。' }];
+  box.innerHTML = _btChat.map(m => `<div class="bt-msg ${m.role}">${esc(m.text)}</div>`).join('');
+  box.scrollTop = box.scrollHeight;
+}
+function fillBtAsk(text) { const el = $('#btAsk'); if (el) { el.value = text; el.focus(); } }
+function clearBtChat() { _btChat = []; Store.set('bt_chat', []); renderBtChat(); }
+function parseBacktestRequest(text) {
+  const code = (String(text).match(/\b(\d{6})\b/) || [])[1] || '';
+  const strategy = /MACD/i.test(text) ? 'macd' : /RSI/i.test(text) ? 'rsi' : /突破|新高|平台/i.test(text) ? 'breakout' : 'ma';
+  const pair = String(text).match(/(\d+)\s*\/\s*(\d+)/);
+  const fast = pair ? +pair[1] : null;
+  const slow = pair ? +pair[2] : null;
+  let days = 730;
+  if (/半年|6个月/.test(text)) days = 180;
+  else if (/一年|12个月/.test(text)) days = 365;
+  else if (/三年/.test(text)) days = 1095;
+  else if (/今年/.test(text)) {
+    const d = new Date();
+    days = Math.max(30, Math.floor((Date.now() - new Date(d.getFullYear(), 0, 1).getTime()) / 86400000));
+  }
+  return { code, strategy, fast, slow, days };
+}
+async function askBacktestAI() {
+  const el = $('#btAsk');
+  const text = (el?.value || '').trim();
+  if (!text) return toast('先输入一句回测指令', 'err');
+  _btChat.push({ role: 'user', text });
+  _btChat = _btChat.slice(-18);
+   Store.set('bt_chat', _btChat);
+  if (el) el.value = '';
+  renderBtChat();
+  const req = parseBacktestRequest(text);
+  if (!req.code) {
+    _btChat.push({ role: 'bot', text: '还需要一个 6 位股票代码，例如“600519 双均线 5/20 近两年”。' });
+    renderBtChat(); return;
+  }
+  $('#btCode').value = req.code;
+  $('#btStrategy').value = req.strategy;
+  updateBtParams();
+  if (req.fast) $('#btFast').value = req.fast;
+  if (req.slow) $('#btSlow').value = req.slow;
+  if (req.strategy === 'ma' && !req.slow) $('#btSlow').value = 20;
+  if (req.strategy === 'ma' && !req.fast) $('#btFast').value = 5;
+  $('#btEnd').value = guessTradeDate();
+  $('#btStart').value = shiftDate(guessTradeDate(), -req.days);
+  _btChat.push({ role: 'bot', text: `已解析：${req.code} · ${({ ma: '双均线', breakout: '突破', rsi: 'RSI', macd: 'MACD' })[req.strategy]} · 近 ${req.days} 天，开始回测…` });
+  renderBtChat();
+  await runBacktest();
+  const meta = $('#btMeta')?.textContent || '回测已提交';
+  _btChat.push({ role: 'bot', text: `回测完成：${meta}` });
+  _btChat = _btChat.slice(-18);
+  Store.set('bt_chat', _btChat);
+  renderBtChat();
 }
 
 async function runBacktest() {
@@ -432,29 +635,30 @@ function drawRatioChart(id, dates, data, color) {
 }
 
 /* ---------------- 资讯 ---------------- */
-let _newsState = { list: [], sortEnd: '', timer: 0 };
+let _newsState = { list: [], sortEnd: '', timer: 0, tab: 'all' };
 
 async function viewNews() {
   const token = SZJ.token;
   viewRoot.innerHTML = `
-    <div class="view-title"><h2>资讯</h2><p>东方财富 7×24 快讯 · 每分钟自动刷新可选</p></div>
+    <div class="view-title"><h2>资讯</h2><p>东方财富 7×24 快讯 · 支持公告筛选与本地书签</p></div>
     <div class="news-toolbar">
+      <div class="seg" id="newsTabs"><button data-tab="all" class="${_newsState.tab === 'all' ? 'active' : ''}">全部</button><button data-tab="fast" class="${_newsState.tab === 'fast' ? 'active' : ''}">快讯</button><button data-tab="announcement" class="${_newsState.tab === 'announcement' ? 'active' : ''}">公告</button><button data-tab="bookmarks" class="${_newsState.tab === 'bookmarks' ? 'active' : ''}">我的书签</button></div>
       <button class="btn" onclick="loadNews(false)">刷新</button>
       <label class="dim" style="font-size:11px;display:flex;align-items:center;gap:5px"><input type="checkbox" id="newsAuto"> 自动刷新（60秒）</label>
       <input id="newsFilter" placeholder="筛选关键词…">
       <span class="spacer"></span><span class="result-meta" id="newsMeta"></span>
     </div>
-    <div class="panel"><div class="panel-head"><h3>快讯流</h3><span class="sub">来源：东方财富</span><span class="spacer"></span><button class="link" onclick="loadNews(false)">最新</button></div>
+    <div class="panel"><div class="panel-head"><h3 id="newsTitle">快讯流</h3><span class="sub">来源：东方财富</span><span class="spacer"></span><button class="link" onclick="loadNews(false)">最新</button></div>
       <div class="panel-body no-pad"><div class="news-list" id="newsList">${loadingHtml()}</div>
       <div class="research-pager"><button class="btn small" id="newsMore" onclick="loadNews(true)">加载更多</button></div></div>
     </div>`;
+  $$('#newsTabs button').forEach(b => b.onclick = () => { _newsState.tab = b.dataset.tab; viewNews(); });
   $('#newsFilter').oninput = debounce(() => renderNews(), 200);
   $('#newsAuto').onchange = e => {
     clearInterval(_newsState.timer);
     if (e.target.checked) _newsState.timer = setInterval(() => { if ($('#newsList')) loadNews(false, true); else clearInterval(_newsState.timer); }, 60000);
   };
-  if ($('#newsAuto').checked) { }
-  await loadNews(false, false, token);
+  if (_newsState.list.length) renderNews(); else await loadNews(false, false, token);
 }
 
 async function loadNews(more = false, silent = false, token = SZJ.token) {
@@ -474,18 +678,44 @@ async function loadNews(more = false, silent = false, token = SZJ.token) {
   }
 }
 
+function newsBookmarks() { return Store.get('news_bookmarks', []); }
+function saveNewsBookmarks(list) { Store.set('news_bookmarks', list.slice(-120)); }
+function newsKey(n) { return String(n.code || n.title || ''); }
+
+function toggleNewsBookmark(key) {
+  const list = newsBookmarks();
+  const idx = list.findIndex(x => newsKey(x) === key);
+  if (idx >= 0) { list.splice(idx, 1); toast('已取消书签'); }
+  else {
+    const item = _newsState.list.find(n => newsKey(n) === key) || list.find(n => newsKey(n) === key);
+    if (!item) return;
+    list.push({ code: item.code, title: item.title, summary: item.summary, showTime: item.showTime });
+    toast('已加入书签', 'ok');
+  }
+  saveNewsBookmarks(list);
+  renderNews();
+}
+
 function renderNews() {
   const box = $('#newsList');
   if (!box) return;
   const kw = ($('#newsFilter')?.value || '').trim();
-  const rows = _newsState.list.filter(n => !kw || (n.title + ' ' + (n.summary || '')).includes(kw));
-  if (!rows.length) { box.innerHTML = emptyHtml('没有匹配的快讯'); return; }
+  let rows = _newsState.tab === 'bookmarks' ? newsBookmarks() : _newsState.list;
+  if (_newsState.tab === 'announcement') rows = rows.filter(n => /公告|年报|季报|半年报|业绩|披露|预告/i.test((n.title || '') + ' ' + (n.summary || '')));
+  if (_newsState.tab === 'fast') rows = rows.filter(n => !/公告|年报|季报|半年报|业绩|披露|预告/i.test((n.title || '') + ' ' + (n.summary || '')));
+  rows = rows.filter(n => !kw || ((n.title || '') + ' ' + (n.summary || '')).includes(kw));
+  const title = $('#newsTitle');
+  if (title) title.textContent = { all: '快讯流', fast: '市场快讯', announcement: '公告 / 财报', bookmarks: '我的书签' }[_newsState.tab] || '快讯流';
+  if (!rows.length) { box.innerHTML = emptyHtml(_newsState.tab === 'bookmarks' ? '还没有书签，点击资讯右侧星标收藏' : '没有匹配的快讯'); return; }
+  const marked = new Set(newsBookmarks().map(newsKey));
   box.innerHTML = rows.map(n => {
-    const url = `https://finance.eastmoney.com/a/${n.code}.html`;
+    const key = newsKey(n);
+    const url = n.code ? `https://finance.eastmoney.com/a/${n.code}.html` : '#';
     return `<div class="news-item">
-      <time>${esc((n.showTime || '').slice(11, 19))}</time>
-      <div class="nbody"><h4>${esc(n.title)}</h4><p>${esc((n.summary || '').slice(0, 180))}</p></div>
-      <a href="${url}" target="_blank" rel="noopener">原文</a>
+      <time>${esc((n.showTime || '').slice(5, 16))}</time>
+      <div class="nbody"><h4>${esc(n.title || '')}</h4><p>${esc((n.summary || '').slice(0, 180))}</p></div>
+      <button class="news-star ${marked.has(key) ? 'active' : ''}" title="书签" onclick="toggleNewsBookmark('${esc(key)}')">${marked.has(key) ? '★' : '☆'}</button>
+      ${n.code ? `<a href="${url}" target="_blank" rel="noopener">原文</a>` : ''}
     </div>`;
   }).join('');
 }
@@ -737,26 +967,100 @@ function downloadText(text, filename, mime = 'text/markdown;charset=utf-8') {
 }
 
 /* ---------------- 复盘 ---------------- */
-let _reviewState = { current: null };
+let _reviewState = { current: null, date: '' };
 
 function viewReview() {
+  if (!_reviewState.date) _reviewState.date = fmtDate();
   viewRoot.innerHTML = `
-    <div class="view-title"><h2>复盘</h2><p>一键汇总当日市场数据，生成可编辑的复盘底稿</p></div>
+    <div class="view-title"><h2>复盘</h2><p>看板 + 复盘底稿 + 历史记录 · 一键汇总当日市场数据</p></div>
     <div class="toolbar">
+      <button class="btn ghost" onclick="shiftReviewDate(-1)">← 上一日</button>
+      <input id="revDate" type="date" value="${_reviewState.date}" onchange="onReviewDateChange(this.value)">
+      <button class="btn ghost" onclick="shiftReviewDate(1)">下一日 →</button>
+      <button class="btn ghost" onclick="goLatestReview()">回到最新</button>
       <button class="btn primary" id="revGen" onclick="generateReview()">一键生成今日复盘</button>
       <button class="btn" onclick="saveReview()">保存复盘</button>
       <button class="btn ghost" onclick="exportReview()">导出 Markdown</button>
       <span class="spacer"></span>
       <span class="result-meta" id="revStatus">${esc(_reviewState.current ? '正在编辑：' + _reviewState.current.date : '暂无草稿')}</span>
     </div>
+    <div id="reviewDashboard">${loadingHtml('正在汇总复盘看板…')}</div>
     <div class="review-layout">
-      <div class="panel"><div class="panel-head"><h3>复盘底稿</h3><span class="sub">自动数据 + 你的计划</span><span class="spacer"></span><span class="dim" id="revDateLabel">${fmtDate()} ${weekdayName(fmtDate())}</span></div>
+      <div class="panel"><div class="panel-head"><h3>复盘底稿</h3><span class="sub">自动数据 + 你的计划</span><span class="spacer"></span><span class="dim" id="revDateLabel">${_reviewState.date} ${weekdayName(_reviewState.date)}</span></div>
         <div class="review-editor"><textarea id="revContent" placeholder="点“一键生成今日复盘”，自动汇总指数、情绪、板块、资金、龙虎榜与自选表现…">${esc(_reviewState.current?.content || '')}</textarea></div>
       </div>
       <div class="panel"><div class="panel-head"><h3>历史复盘</h3><span class="sub">本地保存</span></div><div class="panel-body no-pad"><div class="review-history" id="reviewHistory"></div></div></div>
     </div>`;
   renderReviewHistory();
+  renderReviewDashboard();
 }
+
+async function renderReviewDashboard() {
+  const box = $('#reviewDashboard');
+  if (!box) return;
+  const today = dataTradeDate();
+  const watch = watchList();
+  try {
+    const [indices, breadth, sectors, zt, dt, watchQ] = await Promise.all([
+      API.indices().catch(() => []),
+      API.breadth().catch(() => null),
+      API.sectors('industry', 100, 'f3').catch(() => []),
+      API.ztPool(today).catch(() => ({ count: 0, list: [] })),
+      API.dtPool(today).catch(() => ({ count: 0, list: [] })),
+      watch.length ? API.ulist(watch.map(x => x.secid).join(','), 'f2,f3,f12,f14').catch(() => []) : Promise.resolve([]),
+    ]);
+    if (!$('#reviewDashboard')) return;
+    const mainIdx = indices.filter(x => ['000001', '399001', '399006', '000688', '000300', '000905'].includes(String(x.code))).slice(0, 6);
+    const up = breadth?.up || 0, down = breadth?.down || 0, flat = breadth?.flat || 0;
+    const total = breadth?.total || up + down + flat;
+    const upPct = total ? up / total * 100 : 0;
+    const amt = breadth?.amount || mainIdx.reduce((a, x) => a + (x.amount || 0), 0);
+    const ztCount = zt.count || (zt.list || []).length || 0;
+    const dtCount = dt.count || (dt.list || []).length || 0;
+    const secSorted = sectors.slice().sort((a, b) => (b.chg || 0) - (a.chg || 0));
+    box.innerHTML = `
+      <div class="review-dashboard">
+        <div class="review-idx-grid">${mainIdx.map(x => `<div class="review-idx ${cls(x.chg)}"><label>${esc(INDEX_MAP[x.code]?.name || x.name)}</label><b>${fmt(x.price, 2)}</b><span>${fmtPct(x.chg)} · ${fmtAmt(x.amount)}</span></div>`).join('') || '<div class="empty-mini">指数数据暂不可用</div>'}</div>
+        <div class="review-breadth panel-like">
+          <div class="panel-head"><h3>市场宽度</h3><span class="sub">${today} 收盘 · ${total || '--'} 只</span></div>
+          <div class="breadth-line"><span class="up">上涨 ${up}</span><span class="flat">平 ${flat}</span><span class="down">下跌 ${down}</span><span class="dim">涨停 ${ztCount} / 跌停 ${dtCount}</span><span class="dim">成交额 ${fmtAmt(amt)}</span></div>
+          <div class="breadth-bar"><i class="up" style="width:${upPct.toFixed(1)}%"></i><i class="down" style="width:${(100 - upPct).toFixed(1)}%"></i></div>
+        </div>
+        <div class="review-side-grid">
+          <div class="panel-like"><div class="panel-head"><h3>板块领涨</h3><span class="sub">行业</span></div><div class="review-sec-list">${secSorted.slice(0, 6).map(s => `<div><span>${esc(s.name)}</span><b class="up">${fmtPct(s.chg)}</b><em>${fmtAmt(s.amount)}</em></div>`).join('') || '<div class="empty-mini">暂无板块数据</div>'}</div></div>
+          <div class="panel-like"><div class="panel-head"><h3>板块领跌</h3><span class="sub">行业</span></div><div class="review-sec-list">${secSorted.slice(-5).reverse().map(s => `<div><span>${esc(s.name)}</span><b class="down">${fmtPct(s.chg)}</b><em>${fmtAmt(s.amount)}</em></div>`).join('') || '<div class="empty-mini">暂无板块数据</div>'}</div></div>
+        </div>
+        <div class="review-watch panel-like"><div class="panel-head"><h3>自选表现</h3><span class="sub">${watchQ.length} 只</span><span class="spacer"></span><button class="link" onclick="go('watchlist')">查看自选</button></div><div class="review-watch-list">${watchQ.slice().sort((a, b) => (b.chg || -99) - (a.chg || -99)).map(s => `<div><span>${esc(s.name)}</span><b class="${cls(s.chg)}">${fmtPct(s.chg)}</b><em>${fmt(s.price)}</em></div>`).join('') || '<div class="empty-mini">暂无自选股</div>'}</div></div>
+      </div>`;
+  } catch (e) {
+    if ($('#reviewDashboard')) box.innerHTML = `<div class="panel"><div class="empty">复盘看板加载失败：${esc(e.message)}</div></div>`;
+  }
+}
+
+function shiftReviewDate(delta) {
+  const d = shiftDate(_reviewState.date || fmtDate(), delta);
+  _reviewState.date = d;
+  _reviewState.current = reviewsData().find(r => r.date === d) || null;
+  viewReview();
+}
+
+function goLatestReview() {
+  _reviewState.date = fmtDate();
+  _reviewState.current = reviewsData().find(r => r.date === _reviewState.date) || null;
+  viewReview();
+}
+
+function onReviewDateChange(value) {
+  if (!value) return;
+  _reviewState.date = value;
+  const saved = reviewsData().find(r => r.date === value);
+  _reviewState.current = saved || { date: value, content: '' };
+  const content = $('#revContent');
+  if (content) content.value = _reviewState.current.content || '';
+  $('#revStatus').textContent = saved ? '正在编辑：' + value : '该日期暂无复盘，可生成底稿';
+  $('#revDateLabel').textContent = value + ' ' + weekdayName(value);
+}
+
 
 function reviewsData() { return Store.get('reviews', []); }
 function saveReviewsData(list) { Store.set('reviews', list); }
@@ -778,8 +1082,8 @@ async function generateReview() {
   const status = $('#revStatus');
   status.textContent = '正在汇总指数 / 情绪 / 板块 / 资金 / 龙虎榜…';
   try {
-    const reviewDate = fmtDate();
-    const today = dataTradeDate();
+    const reviewDate = _reviewState.date || fmtDate();
+    const today = reviewDate === fmtDate() ? dataTradeDate() : reviewDate;
     const sectorFlowP = API.sectors('industry', 50, 'f62').catch(() => []);
     const [indices, zt, dt, sectors, fundsOut, fundsIn, bb, watchQ, breadth] = await Promise.all([
       API.indices(),
@@ -863,7 +1167,7 @@ async function generateReview() {
 function saveReview() {
   const content = $('#revContent')?.value || '';
   if (!content.trim()) return toast('复盘内容为空', 'err');
-  const date = _reviewState.current?.date || fmtDate();
+  const date = _reviewState.current?.date || _reviewState.date || fmtDate();
   const list = reviewsData();
   let item = list.find(r => r.date === date);
   if (!item) { item = { id: 'r' + Date.now(), date }; list.unshift(item); }
@@ -879,6 +1183,9 @@ function loadReview(id) {
   const item = reviewsData().find(r => r.id === id);
   if (!item) return;
   _reviewState.current = item;
+  _reviewState.date = item.date;
+  const dateInput = $('#revDate');
+  if (dateInput) dateInput.value = item.date;
   $('#revContent').value = item.content || '';
   $('#revStatus').textContent = '正在编辑：' + item.date;
   $('#revDateLabel').textContent = item.date + ' ' + weekdayName(item.date);

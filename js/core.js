@@ -11,6 +11,7 @@ const num = v => (v === null || v === undefined || v === '-' || v === '' || Numb
 
 const A_FS = 'm:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23';
 const PUSH = 'https://push2.eastmoney.com/api/qt';
+const PUSH_HIS = 'https://push2his.eastmoney.com/api/qt';
 const PUSH_DELAY = 'https://push2delay.eastmoney.com/api/qt';
 const HIS = 'https://push2his.eastmoney.com/api/qt';
 const SEARCH_API = 'https://searchadapter.eastmoney.com/api/suggest/get';
@@ -185,13 +186,26 @@ async function proxyJson(url) {
   }
 }
 async function localJson(path) {
-  const r = await fetch(`${API_BASE}${path}`, { cache: 'no-store' });
-  if (!r.ok) {
-    let msg = '';
-    try { msg = (await r.text()).slice(0, 120); } catch (e) { }
-    throw new Error(`本地备用源 ${r.status} ${msg}`);
+  let lastError = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await fetch(`${API_BASE}${path}`, { cache: 'no-store' });
+      if (!r.ok) {
+        let msg = '';
+        try { msg = (await r.text()).slice(0, 120); } catch (e) { }
+        throw new Error(`本地备用源 ${r.status} ${msg}`);
+      }
+      return await r.json();
+    } catch (e) {
+      lastError = e;
+      if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 220));
+    }
   }
-  return await r.json();
+  const raw = String(lastError?.message || '');
+  if (/Failed to fetch|NetworkError|Load failed/i.test(raw)) {
+    throw new Error('本地服务未连接（可能正在启动或升级），请刷新页面或重新打开终端');
+  }
+  throw lastError;
 }
 async function jsonp(url, cbName = 'cb', timeout = 15000, retries = 1) {
   return _scheduleReq(async () => {
@@ -547,26 +561,28 @@ const API = {
     });
   },
 
-  trends(secid) {
-    return cached(`t:${secid}`, 20000, async () => {
-      const path = `/stock/trends2/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6,f7,f8&fields2=f51,f52,f53,f54,f55,f56,f57,f58&iscr=0&ndays=1`;
+  trends(secid, ndays = 1) {
+    return cached(`t:${secid}:${ndays}`, 20000, async () => {
+      const path = `/stock/trends2/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6,f7,f8&fields2=f51,f52,f53,f54,f55,f56,f57,f58&iscr=0&ndays=${ndays}`;
+      const base = ndays > 1 ? PUSH_HIS : PUSH;
       let r = null;
-      try { r = await jsonp(PUSH + path, 'cb'); }
+      try { r = await jsonp(base + path, 'cb'); }
       catch (e) {
-        try { r = await jsonp(PUSH_DELAY + path, 'cb'); }
+        try { r = await jsonp((ndays > 1 ? PUSH_HIS : PUSH_DELAY) + path, 'cb'); }
         catch (e2) { if (txSymbol(secid)) return await tencentTrends(secid); throw e; }
       }
       if (!r?.data?.trends) return { prevClose: null, points: [] };
       const points = r.data.trends.map(s => {
         const a = s.split(',');
-        return { time: a[0].slice(11, 16), price: +a[2], avg: +a[7], vol: +a[5], amount: +a[6] };
+        const time = ndays > 1 ? String(a[0] || '').slice(5, 16) : String(a[0] || '').slice(11, 16);
+        return { time, price: +a[2], avg: +a[7], vol: +a[5], amount: +a[6] };
       });
       return { prevClose: r.data.preClose, points };
     });
   },
 
   async stock(secid) {
-    const fields = 'f43,f44,f45,f46,f47,f48,f57,f58,f60,f116,f117,f162,f167,f168,f169,f170';
+    const fields = 'f43,f44,f45,f46,f47,f48,f57,f58,f60,f62,f100,f116,f117,f162,f167,f168,f169,f170,f184,f7,f10';
     const path = `/stock/get?secid=${secid}&fltt=2&invt=2&fields=${fields}`;
     let d = null;
     try {
@@ -592,6 +608,8 @@ const API = {
       open: num(d.f46), vol: num(d.f47), amount: num(d.f48), prevClose: num(d.f60),
       mktCap: num(d.f116), floatCap: num(d.f117), pe: num(d.f162), pb: num(d.f167),
       turnover: num(d.f168), chgAmt: num(d.f169), chg: num(d.f170),
+      amp: num(d.f7), volRatio: num(d.f10),
+      mainIn: num(d.f62), mainPct: num(d.f184), industry: d.f100 || null,
       secid,
     };
   },
@@ -788,11 +806,235 @@ function baseOption(extra) {
   }, extra || {});
 }
 
+/* ---------------- 专业K线图：主图 + 成交量 + MACD ---------------- */
+function klineMA(values, n) {
+  let sum = 0;
+  return values.map((v, i) => {
+    sum += (+v || 0);
+    if (i >= n) sum -= (+values[i - n] || 0);
+    return i >= n - 1 ? +(sum / n).toFixed(3) : null;
+  });
+}
+function klineEMA(values, n) {
+  const k = 2 / (n + 1);
+  let prev = null;
+  return values.map(v => {
+    if (v === null || v === undefined || !Number.isFinite(+v)) return null;
+    prev = prev === null ? +v : (+v) * k + prev * (1 - k);
+    return prev;
+  });
+}
+function klineBOLL(closes, n = 20, mult = 2) {
+  const mid = [], up = [], low = [];
+  let sum = 0, sq = 0;
+  for (let i = 0; i < closes.length; i++) {
+    const v = +closes[i] || 0;
+    sum += v; sq += v * v;
+    if (i >= n) { const old = +closes[i - n] || 0; sum -= old; sq -= old * old; }
+    if (i < n - 1) { mid.push(null); up.push(null); low.push(null); continue; }
+    const m = sum / n;
+    const sd = Math.sqrt(Math.max(0, sq / n - m * m));
+    mid.push(+m.toFixed(3));
+    up.push(+(m + mult * sd).toFixed(3));
+    low.push(+(m - mult * sd).toFixed(3));
+  }
+  return { mid, up, low };
+}
+function klineMACD(closes, fast = 12, slow = 26, signal = 9) {
+  const ef = klineEMA(closes, fast), es = klineEMA(closes, slow);
+  const dif = closes.map((_, i) => (ef[i] === null || es[i] === null) ? null : +(ef[i] - es[i]).toFixed(4));
+  const dea = klineEMA(dif, signal).map(v => v === null ? null : +v.toFixed(4));
+  const hist = dif.map((v, i) => (v === null || dea[i] === null) ? null : +((v - dea[i]) * 2).toFixed(4));
+  return { dif, dea, hist };
+}
+function klineBollBandSeries(dates, boll) {
+  const anchor = boll.mid.findIndex(v => v !== null);
+  if (anchor < 0) return null;
+  return {
+    name: 'BOLL带',
+    type: 'custom',
+    coordinateSystem: 'cartesian2d',
+    xAxisIndex: 0,
+    yAxisIndex: 0,
+    z: 1,
+    silent: true,
+    clip: true,
+    data: [[dates[anchor], boll.mid[anchor]]],
+    renderItem(params, api) {
+      const pts = [];
+      boll.up.forEach((v, i) => { if (v !== null) pts.push(api.coord([dates[i], v])); });
+      for (let i = boll.low.length - 1; i >= 0; i--) {
+        if (boll.low[i] !== null) pts.push(api.coord([dates[i], boll.low[i]]));
+      }
+      if (pts.length < 4) return null;
+      return {
+        type: 'polygon',
+        shape: { points: pts },
+        style: { fill: 'rgba(240,180,41,.065)', stroke: 'rgba(240,180,41,.16)', lineWidth: 1 },
+      };
+    },
+  };
+}
+function klineChangeInfo(rows, i) {
+  const d = rows[i];
+  const prev = i > 0 ? +rows[i - 1].close : +d.open;
+  const pct = prev ? (+d.close / prev - 1) * 100 : 0;
+  return { pct, color: pct > 0 ? '#ff8078' : pct < 0 ? '#41c79a' : '#93a0b4' };
+}
+function klineTooltipHtml(rows, ind, i) {
+  const d = rows[i];
+  if (!d) return '';
+  const { pct, color } = klineChangeInfo(rows, i);
+  const amount = d.amount === undefined ? '' : `<br>额 ${fmtAmt(d.amount)}`;
+  return `<div style="min-width:190px;line-height:1.65">
+    <b style="color:#e8edf7">${esc(d.date)}</b>
+    <span style="color:${color};margin-left:8px">${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</span><br>
+    开 <span style="color:#ff9a91">${fmt(d.open)}</span>　高 <span style="color:#ff9a91">${fmt(d.high)}</span><br>
+    低 <span style="color:#55d3ab">${fmt(d.low)}</span>　收 <span style="color:${color}">${fmt(d.close)}</span><br>
+    量 ${fmtVol(d.vol)}${amount}<br>
+    <span style="color:#7f8b9f">MA5 ${fmt(ind.ma5[i])}　MA20 ${fmt(ind.ma20[i])}　MA60 ${fmt(ind.ma60[i])}</span><br>
+    <span style="color:#7f8b9f">BOLL ${fmt(ind.boll.mid[i])} (${fmt(ind.boll.up[i])} / ${fmt(ind.boll.low[i])})</span><br>
+    <span style="color:#7f8b9f">MACD DIF ${fmt(ind.macd.dif[i])}　DEA ${fmt(ind.macd.dea[i])}　柱 ${fmt(ind.macd.hist[i])}</span>
+  </div>`;
+}
+function klineChartPack(rows, opts = {}) {
+  const dates = rows.map(r => r.date);
+  const closes = rows.map(r => +r.close);
+  const ma5 = klineMA(closes, 5), ma10 = klineMA(closes, 10), ma20 = klineMA(closes, 20), ma60 = klineMA(closes, 60);
+  const boll = klineBOLL(closes, 20, 2);
+  const macd = klineMACD(closes);
+  const volData = rows.map(r => ({
+    value: r.vol,
+    itemStyle: { color: +r.close >= +r.open ? 'rgba(239,83,80,.78)' : 'rgba(38,166,154,.78)' },
+  }));
+  const histData = macd.hist.map(v => ({
+    value: v,
+    itemStyle: { color: v === null ? 'transparent' : v >= 0 ? '#ef5350' : '#26a69a' },
+  }));
+  const ind = { ma5, ma10, ma20, ma60, boll, macd };
+  const baseSeries = [];
+  const band = klineBollBandSeries(dates, boll);
+  if (band) baseSeries.push(band);
+  baseSeries.push(
+    { name: 'K线', type: 'candlestick', data: rows.map(r => [r.open, r.close, r.low, r.high]), itemStyle: { color: '#ef5350', color0: '#26a69a', borderColor: '#ef5350', borderColor0: '#26a69a' }, barMaxWidth: 10, z: 4 },
+    { name: 'MA5', type: 'line', data: ma5, showSymbol: false, connectNulls: false, lineStyle: { width: 1, color: '#f0b429' }, z: 3 },
+    { name: 'MA10', type: 'line', data: ma10, showSymbol: false, connectNulls: false, lineStyle: { width: 1, color: '#ff8a65', opacity: .75 }, z: 3 },
+    { name: 'MA20', type: 'line', data: ma20, showSymbol: false, connectNulls: false, lineStyle: { width: 1, color: '#4c8dff' }, z: 3 },
+    { name: 'MA60', type: 'line', data: ma60, showSymbol: false, connectNulls: false, lineStyle: { width: 1, color: '#a78bfa', opacity: .8 }, z: 3 },
+    { name: 'BOLL上轨', type: 'line', data: boll.up, showSymbol: false, connectNulls: false, lineStyle: { width: 1, color: 'rgba(240,180,41,.55)' }, z: 2 },
+    { name: 'BOLL中轨', type: 'line', data: boll.mid, showSymbol: false, connectNulls: false, lineStyle: { width: 1, color: 'rgba(190,201,222,.55)' }, z: 2 },
+    { name: 'BOLL下轨', type: 'line', data: boll.low, showSymbol: false, connectNulls: false, lineStyle: { width: 1, color: 'rgba(240,180,41,.55)' }, z: 2 },
+    { name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: volData, barMaxWidth: 7, z: 3 },
+    { name: 'MACD柱', type: 'bar', xAxisIndex: 2, yAxisIndex: 2, data: histData, barMaxWidth: 5, z: 3 },
+    { name: 'DIF', type: 'line', xAxisIndex: 2, yAxisIndex: 2, data: macd.dif, showSymbol: false, connectNulls: false, lineStyle: { width: 1, color: '#dbe6ff' }, z: 4 },
+    { name: 'DEA', type: 'line', xAxisIndex: 2, yAxisIndex: 2, data: macd.dea, showSymbol: false, connectNulls: false, lineStyle: { width: 1, color: '#f0b429' }, z: 4 },
+  );
+  const start = Number.isFinite(opts.start) ? opts.start : 38;
+  const option = {
+    backgroundColor: 'transparent',
+    animation: false,
+    textStyle: { color: '#cfd7e5', fontSize: 11 },
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: 'rgba(12,18,28,.97)',
+      borderColor: '#34445e',
+      textStyle: { color: '#dfe6f2', fontSize: 10.5 },
+      axisPointer: { type: 'cross', lineStyle: { color: '#4a5b76', type: 'dashed' }, crossStyle: { color: '#4a5b76', type: 'dashed' }, label: { backgroundColor: '#263247', color: '#dbe6ff', fontSize: 10 } },
+      formatter: p => {
+        const k = p.find(x => x.seriesName === 'K线');
+        return k ? klineTooltipHtml(rows, ind, k.dataIndex) : '';
+      },
+    },
+    axisPointer: { link: [{ xAxisIndex: 'all' }], lineStyle: { color: '#4a5b76', type: 'dashed' } },
+    title: [
+      { text: 'VOL', left: 10, top: '62.8%', textStyle: { color: '#6f7b8e', fontSize: 9, fontWeight: 'normal' } },
+      { text: 'MACD(12,26,9)', left: 10, top: '78.8%', textStyle: { color: '#6f7b8e', fontSize: 9, fontWeight: 'normal' } },
+    ],
+    grid: [
+      { left: 8, right: 8, top: 8, height: '53%', containLabel: true },
+      { left: 8, right: 8, top: '65%', height: '13%', containLabel: true },
+      { left: 8, right: 8, top: '81%', height: '13%', containLabel: true },
+    ],
+    xAxis: [
+      { type: 'category', data: dates, gridIndex: 0, boundaryGap: true, axisLine: { lineStyle: { color: '#263043' } }, axisTick: { show: false }, axisLabel: { show: false }, splitLine: { show: false } },
+      { type: 'category', data: dates, gridIndex: 1, boundaryGap: true, axisLine: { lineStyle: { color: '#202a3a' } }, axisTick: { show: false }, axisLabel: { show: false }, splitLine: { show: false } },
+      { type: 'category', data: dates, gridIndex: 2, boundaryGap: true, axisLine: { lineStyle: { color: '#263043' } }, axisTick: { show: false }, axisLabel: { color: '#7f8b9f', fontSize: 9, hideOverlap: true }, splitLine: { show: false } },
+    ],
+    yAxis: [
+      { scale: true, gridIndex: 0, position: 'right', splitNumber: 4, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: '#8b98ad', fontSize: 9, formatter: v => fmt(v, 2) }, splitLine: { lineStyle: { color: '#1b2534', type: 'dashed' } } },
+      { scale: true, gridIndex: 1, position: 'right', splitNumber: 2, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: '#68758a', fontSize: 8, formatter: v => fmtVol(v) }, splitLine: { show: false } },
+      { scale: true, gridIndex: 2, position: 'right', splitNumber: 2, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: '#8b98ad', fontSize: 9, formatter: v => fmt(v, 2) }, splitLine: { lineStyle: { color: '#1b2534', type: 'dashed' } } },
+    ],
+    dataZoom: [{ type: 'inside', xAxisIndex: [0, 1, 2], start, end: 100, zoomOnMouseWheel: true, moveOnMouseMove: true, moveOnMouseWheel: false }],
+    series: baseSeries,
+  };
+  return { option, baseSeries, ind, dates, rows };
+}
+function klineReadoutHtml(rows, ind, i) {
+  const d = rows[i];
+  if (!d) return '<span class="kl-empty">移动鼠标查看 K 线 OHLC · BOLL · MACD</span>';
+  const { pct, color } = klineChangeInfo(rows, i);
+  return `<span class="kl-date">${esc(d.date)}</span>
+    <span>开 <b class="up">${fmt(d.open)}</b></span><span>高 <b class="up">${fmt(d.high)}</b></span>
+    <span>低 <b class="down">${fmt(d.low)}</b></span><span>收 <b style="color:${color}">${fmt(d.close)}</b></span>
+    <span style="color:${color}">${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</span>
+    <span>量 <b>${fmtVol(d.vol)}</b></span>
+    <span class="kl-ind">MA5 ${fmt(ind.ma5[i])} · MA20 ${fmt(ind.ma20[i])} · BOLL ${fmt(ind.boll.mid[i])} · DIF ${fmt(ind.macd.dif[i])}</span>`;
+}
+function updateKlineReadout(ctx, i) {
+  if (!ctx) return;
+  const panel = ctx.panelId ? document.getElementById(ctx.panelId) : null;
+  const el = (ctx.readoutId && document.getElementById(ctx.readoutId)) || panel?.querySelector('.kline-readout');
+  if (!el) return;
+  if (!ctx.rows?.length || !ctx.ind) {
+    el.innerHTML = '<span class="kl-empty">分时图 · 切到K线周期查看 BOLL / 成交量 / MACD</span>';
+    return;
+  }
+  const idx = Math.max(0, Math.min(ctx.rows.length - 1, Number.isFinite(i) ? i : ctx.rows.length - 1));
+  el.innerHTML = klineReadoutHtml(ctx.rows, ctx.ind, idx);
+}
+function klineAggregateRows(rows, bucket) {
+  const groups = new Map();
+  (rows || []).forEach(r => {
+    const date = String(r.date || '');
+    const y = date.slice(0, 4);
+    const m = Number(date.slice(5, 7)) || 1;
+    const key = bucket === 'year' ? y : `${y}Q${Math.floor((m - 1) / 3) + 1}`;
+    if (!key || key === 'QNaN' || !y) return;
+    const g = groups.get(key);
+    if (!g) {
+      groups.set(key, { date: key, open: +r.open, close: +r.close, high: +r.high, low: +r.low, vol: +r.vol || 0, amount: +r.amount || 0 });
+    } else {
+      g.close = +r.close;
+      g.high = Math.max(g.high, +r.high);
+      g.low = Math.min(g.low, +r.low);
+      g.vol += +r.vol || 0;
+      g.amount += +r.amount || 0;
+    }
+  });
+  return [...groups.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+async function klineRowsForPeriod(secid, type, lmt = 220, isIndex = false) {
+  if (type === 'quarter' || type === 'year') {
+    const monthly = isIndex ? await API.indexKline(secid, 103, 260) : await API.kline(secid, 103, 260);
+    return klineAggregateRows(monthly, type);
+  }
+  const klt = {
+    day: 101, week: 102, month: 103,
+    '60m': 60, '30m': 30, '15m': 15, '5m': 5, '1m': 1,
+  }[type] || 101;
+  const lim = ['60m', '30m', '15m', '5m', '1m'].includes(type) ? 320 : lmt;
+  return isIndex ? await API.indexKline(secid, klt, lim) : await API.kline(secid, klt, lim);
+}
+
 /* ---------------- K线交互：键盘平移 / 全屏 / 划线 ---------------- */
 const _klineCtx = new Map();
 
 function klinePeriodLabel(period) {
-  return { day: '日K', week: '周K', month: '月K', trend: '分时' }[period] || 'K线';
+  return {
+    day: '日K', week: '周K', month: '月K', quarter: '季K', year: '年K',
+    trend: '分时', '5d': '5日', '60m': '60分', '30m': '30分', '15m': '15分', '5m': '5分', '1m': '1分',
+  }[period] || 'K线';
 }
 function klineDrawStore() {
   const raw = Store.get('drawings', {});
@@ -866,7 +1108,7 @@ function updateKlineToolbar(ctx) {
   if (!ctx.drawMode) {
     setKlineStatus(ctx, canDraw
       ? `${klinePeriodLabel(ctx.period)} · ← / → 平移 · 滚轮缩放 · 可划线`
-      : '分时 · 切到日K / 周K / 月K 后可划线');
+      : '分时 · 切到K线周期后可划线');
   }
 }
 function registerKlineChart(chartId, opts = {}) {
@@ -875,6 +1117,9 @@ function registerKlineChart(chartId, opts = {}) {
   const old = chart.__szjKline;
   if (old) {
     try { chart.getZr().off('click', old.handler); } catch (e) { }
+    try { chart.getZr().off('mousemove', old.pointerHandler); } catch (e) { }
+    try { chart.getZr().off('globalout', old.outHandler); } catch (e) { }
+    try { chart.off('updateAxisPointer', old.axisHandler); } catch (e) { }
     _klineCtx.delete(chartId);
   }
   const period = opts.period || 'trend';
@@ -886,6 +1131,8 @@ function registerKlineChart(chartId, opts = {}) {
     period,
     rows,
     baseSeries: opts.baseSeries || [],
+    ind: opts.ind || null,
+    readoutId: opts.readoutId || '',
     panelId: opts.panelId || '',
     drawMode: false,
     start: null,
@@ -917,9 +1164,33 @@ function registerKlineChart(chartId, opts = {}) {
     updateKlineToolbar(ctx);
     setKlineStatus(ctx, `已保存 ${ctx.lines.length} 条划线 · 继续点两个位置可再画`);
   };
+  ctx.pointerHandler = ev => {
+    if (!ctx.rows.length) return;
+    try {
+      const p = ctx.chart.convertFromPixel({ gridIndex: 0 }, [ev.offsetX, ev.offsetY]);
+      if (Array.isArray(p) && Number.isFinite(+p[0])) {
+        updateKlineReadout(ctx, Math.round(+p[0]));
+      }
+    } catch (e) { }
+  };
+  ctx.axisHandler = ev => {
+    if (!ctx.rows.length) return;
+    const info = (ev.axesInfo || []).find(a => a.axisDim === 'x');
+    let idx = Number.isFinite(ev.dataIndex) ? ev.dataIndex : -1;
+    if (info && info.value !== undefined) {
+      const found = ctx.rows.findIndex(r => String(r.date) === String(info.value));
+      if (found >= 0) idx = found;
+    }
+    if (idx >= 0) updateKlineReadout(ctx, idx);
+  };
+  ctx.outHandler = () => updateKlineReadout(ctx, ctx.rows.length - 1);
   chart.getZr().on('click', ctx.handler);
+  chart.getZr().on('mousemove', ctx.pointerHandler);
+  chart.getZr().on('globalout', ctx.outHandler);
+  chart.on('updateAxisPointer', ctx.axisHandler);
   chart.__szjKline = ctx;
   _klineCtx.set(chartId, ctx);
+  updateKlineReadout(ctx, ctx.rows.length - 1);
   updateKlineToolbar(ctx);
   return ctx;
 }
@@ -927,7 +1198,7 @@ function toggleKlineDraw(chartId) {
   const ctx = _klineCtx.get(chartId);
   if (!ctx) return;
   if (ctx.period === 'trend' || ctx.rows.length < 2) {
-    toast('切到日K / 周K / 月K 后才能划线', 'err');
+    toast('切到K线周期后才能划线', 'err');
     return;
   }
   ctx.drawMode = !ctx.drawMode;
@@ -1166,19 +1437,22 @@ async function openStock(q) {
       <div class="modal-stats" id="smStats"><span class="dim">加载行情…</span></div>
       <div class="modal-tabs">
         <div class="seg" id="smTabs">
-          <button class="active" data-t="trend">分时</button><button data-t="day">日K</button><button data-t="week">周K</button><button data-t="month">月K</button>
+          <button class="active" data-t="trend">分时</button><button data-t="5d">5日</button><button data-t="day">日K</button><button data-t="week">周K</button><button data-t="month">月K</button><button data-t="quarter">季K</button><button data-t="year">年K</button>
+          <select class="period-more" id="smMore" title="更多周期"><option value="">更多⌄</option><option value="60m">60分</option><option value="30m">30分</option><option value="15m">15分</option><option value="5m">5分</option><option value="1m">1分</option></select>
         </div>
         <span class="spacer"></span><span class="dim" style="font-size:10px">数据：东方财富公开接口</span>
       </div>
       <div class="kline-panel" id="stockKlinePanel">
         <div class="kline-toolbar">
           <span class="kline-status" id="stockKlineStatus">← / → 平移 · 滚轮缩放</span>
+          <span class="kline-ind-tag">BOLL 20,2</span><span class="kline-ind-tag">MACD 12,26,9</span>
           <span class="spacer"></span>
           <button class="btn small ghost kline-draw-btn" onclick="toggleKlineDraw('stockModalChart')" disabled>✎ 划线</button>
           <button class="btn small ghost kline-undo-btn" onclick="undoKlineDrawing('stockModalChart')" disabled>撤销</button>
           <button class="btn small ghost kline-clear-btn" onclick="clearKlineDrawings('stockModalChart')" disabled>清除</button>
           <button class="btn small ghost kline-fs-btn" onclick="toggleKlineFullscreen('stockKlinePanel','stockModalChart')">⛶ 全屏</button>
         </div>
+        <div class="kline-readout" id="stockKlineReadout"><span class="kl-empty">移动鼠标查看 K 线 OHLC · BOLL · MACD</span></div>
         <div id="stockModalChart" class="kline-chart"></div>
       </div>
     </div>`);
@@ -1198,8 +1472,12 @@ async function openStock(q) {
       ['最低', fmt(stats.low), cls(stats.low - stats.prevClose)],
       ['昨收', fmt(stats.prevClose), ''],
       ['成交额', fmtAmt(stats.amount), ''],
+      ['成交量', fmtVol(stats.vol), ''],
       ['换手率', fmt(stats.turnover) + '%', ''],
+      ['量比', fmt(stats.volRatio), ''],
+      ['振幅', fmt(stats.amp) + '%', ''],
       ['市盈率', fmt(stats.pe), ''],
+      ['总市值', fmtAmt(stats.mktCap), ''],
       ['流通市值', fmtAmt(stats.floatCap), ''],
     ];
     $('#smStats').innerHTML = items.map(([l, v, c]) => `<div class="modal-stat"><label>${l}</label><b class="${c}">${v}</b></div>`).join('');
@@ -1212,64 +1490,43 @@ async function openStock(q) {
       drawStockChart(secid, b.dataset.t);
     });
   }
+  const more = $('#smMore');
+  if (more) more.onchange = () => {
+    if (!more.value) return;
+    $$('button', tabs).forEach(x => x.classList.remove('active'));
+    drawStockChart(secid, more.value);
+    more.value = '';
+  };
   drawStockChart(secid, 'trend');
 }
 
 async function drawStockChart(secid, type) {
   try {
-    if (type === 'trend') {
-      const t = await API.trends(secid);
-      if (!t.points.length) { setChart('stockModalChart', baseOption({ title: { text: '暂无分时数据', left: 'center', top: 'middle', textStyle: { color: '#6f7b8e', fontSize: 12 } } })); registerKlineChart('stockModalChart', { secid, period: 'trend', rows: [], panelId: 'stockKlinePanel' }); return; }
+    if (type === 'trend' || type === '5d') {
+      const ndays = type === '5d' ? 5 : 1;
+      const t = await API.trends(secid, ndays);
+      if (!t.points.length) { setChart('stockModalChart', baseOption({ title: { text: `暂无${type === '5d' ? '5日' : '分时'}数据`, left: 'center', top: 'middle', textStyle: { color: '#6f7b8e', fontSize: 12 } } })); registerKlineChart('stockModalChart', { secid, period: type, rows: [], panelId: 'stockKlinePanel' }); return; }
       const pre = t.prevClose;
       const hasAvg = t.points.some(p => +p.avg > 0);
+      const interval = type === '5d' ? Math.max(1, Math.floor(t.points.length / 8)) : 59;
       setChart('stockModalChart', baseOption({
         tooltip: Object.assign({}, TOOLTIP, { formatter: p => `${p[0].axisValue}<br>价格 ${fmt(p[0].data)}${p[1] ? `<br>均价 ${fmt(p[1].data)}` : ''}` }),
         grid: { left: 10, right: 12, top: 20, bottom: 24, containLabel: true },
-        xAxis: { type: 'category', data: t.points.map(p => p.time), boundaryGap: false, axisLabel: { color: '#7f8b9f', fontSize: 9, interval: 59 }, axisLine: { lineStyle: { color: '#263043' } }, splitLine: { show: false } },
+        xAxis: { type: 'category', data: t.points.map(p => p.time), boundaryGap: false, axisLabel: { color: '#7f8b9f', fontSize: 9, interval }, axisLine: { lineStyle: { color: '#263043' } }, splitLine: { show: false } },
         yAxis: { type: 'value', scale: true, axisLabel: { color: '#7f8b9f', fontSize: 10 }, splitLine: { lineStyle: { color: '#18202d' } } },
         series: [
           { name: '价格', type: 'line', data: t.points.map(p => p.price), showSymbol: false, lineStyle: { color: '#ef4d4d', width: 1.4 }, areaStyle: { color: 'rgba(239,77,77,.08)' }, markLine: pre ? { silent: true, symbol: 'none', data: [{ yAxis: pre }], lineStyle: { color: '#4a5568', type: 'dashed' }, label: { color: '#7f8b9f', formatter: '昨收 ' + fmt(pre), fontSize: 9, position: 'insideEndTop' } } : undefined },
           ...(hasAvg ? [{ name: '均价', type: 'line', data: t.points.map(p => p.avg), showSymbol: false, lineStyle: { color: '#f0b429', width: 1, opacity: .8 } }] : []),
         ],
       }));
-      registerKlineChart('stockModalChart', { secid, period: 'trend', rows: [], baseSeries: [], panelId: 'stockKlinePanel' });
+      registerKlineChart('stockModalChart', { secid, period: type, rows: [], baseSeries: [], panelId: 'stockKlinePanel' });
     } else {
-      const klt = { day: 101, week: 102, month: 103 }[type] || 101;
-      const rows = await API.kline(secid, klt, 220);
+      const rows = await klineRowsForPeriod(secid, type, 260, false);
       if (!rows.length) { toast('暂无K线数据', 'err'); return; }
-      const dates = rows.map(r => r.date), closes = rows.map(r => r.close);
-      const ma = (n) => closes.map((_, i) => i < n - 1 ? null : +(closes.slice(i - n + 1, i + 1).reduce((a, b) => a + b, 0) / n).toFixed(3));
-      const baseSeries = [
-        { name: 'K线', type: 'candlestick', data: rows.map(r => [r.open, r.close, r.low, r.high]), itemStyle: { color: '#ef4d4d', color0: '#17b579', borderColor: '#ef4d4d', borderColor0: '#17b579' }, barMaxWidth: 12 },
-        { name: 'MA5', type: 'line', data: ma(5), showSymbol: false, lineStyle: { width: 1, color: '#f0b429' } },
-        { name: 'MA20', type: 'line', data: ma(20), showSymbol: false, lineStyle: { width: 1, color: '#4c8dff' } },
-        { name: 'MA60', type: 'line', data: ma(60), showSymbol: false, lineStyle: { width: 1, color: '#a78bfa' } },
-        { name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: rows.map(r => r.vol), itemStyle: { color: '#3a5d8f' }, barMaxWidth: 8 },
-      ];
-      const series = baseSeries.concat(klineDrawingSeries(secid, type, rows));
-      setChart('stockModalChart', baseOption({
-        tooltip: Object.assign({}, TOOLTIP, {
-          formatter: p => {
-            const k = p.find(x => x.seriesName === 'K线');
-            if (!k) return '';
-            const d = rows[k.dataIndex];
-            return `${d.date}<br>开 ${fmt(d.open)} 收 ${fmt(d.close)}<br>高 ${fmt(d.high)} 低 ${fmt(d.low)}<br>量 ${fmtVol(d.vol)}`;
-          }
-        }),
-        axisPointer: { link: [{ xAxisIndex: 'all' }] },
-        grid: [{ left: 10, right: 12, top: 18, height: '58%', containLabel: true }, { left: 10, right: 12, top: '72%', height: '16%', containLabel: true }],
-        xAxis: [
-          { type: 'category', data: dates, boundaryGap: true, axisLine: AXIS.axisLine, axisLabel: { show: false }, splitLine: { show: false } },
-          { type: 'category', gridIndex: 1, data: dates, boundaryGap: true, axisLine: AXIS.axisLine, axisLabel: { show: false }, splitLine: { show: false } },
-        ],
-        yAxis: [
-          { scale: true, gridIndex: 0, axisLabel: { color: '#7f8b9f', fontSize: 10 }, splitLine: { lineStyle: { color: '#18202d' } }, axisLine: { show: false } },
-          { gridIndex: 1, axisLabel: { show: false }, splitLine: { show: false }, axisLine: { show: false } },
-        ],
-        dataZoom: [{ type: 'inside', xAxisIndex: [0, 1], start: 45, end: 100 }],
-        series,
-      }));
-      registerKlineChart('stockModalChart', { secid, period: type, rows, baseSeries, panelId: 'stockKlinePanel' });
+      const pack = klineChartPack(rows, { start: rows.length < 80 ? 0 : 40 });
+      pack.option.series = pack.baseSeries.concat(klineDrawingSeries(secid, type, rows));
+      setChart('stockModalChart', pack.option);
+      registerKlineChart('stockModalChart', { secid, period: type, rows, baseSeries: pack.baseSeries, ind: pack.ind, readoutId: 'stockKlineReadout', panelId: 'stockKlinePanel' });
     }
   } catch (e) { toast('图表加载失败：' + e.message, 'err'); }
 }

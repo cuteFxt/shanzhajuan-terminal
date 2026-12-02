@@ -228,6 +228,13 @@ async function loadHomeWatch(token) {
 }
 
 /* ---------------- 行情 ---------------- */
+const GLOBAL_INDEXES = [
+  ['100.DJIA', '道琼斯', '美国'], ['100.NDX', '纳斯达克', '美国'], ['100.SPX', '标普500', '美国'],
+  ['100.HSI', '恒生指数', '中国香港'], ['100.N225', '日经225', '日本'],
+  ['100.FTSE', '英国富时100', '英国'], ['100.FCHI', '法国CAC40', '法国'],
+  ['100.KS11', '韩国KOSPI', '韩国'], ['100.AS51', '澳大利亚标普200', '澳大利亚'],
+];
+
 let _marketState = { secid: '1.000001', type: 'trend' };
 
 async function viewMarket(params = {}) {
@@ -248,18 +255,21 @@ async function viewMarket(params = {}) {
           <span class="chg" id="marketChg">--</span>
           <span class="spacer"></span>
           <div class="seg" id="marketTabs">
-            <button class="active" data-t="trend">分时</button><button data-t="day">日K</button><button data-t="week">周K</button><button data-t="month">月K</button>
+            <button class="active" data-t="trend">分时</button><button data-t="5d">5日</button><button data-t="day">日K</button><button data-t="week">周K</button><button data-t="month">月K</button><button data-t="quarter">季K</button><button data-t="year">年K</button>
+            <select class="period-more" id="marketMore" title="更多周期"><option value="">更多⌄</option><option value="60m">60分</option><option value="30m">30分</option><option value="15m">15分</option><option value="5m">5分</option><option value="1m">1分</option></select>
           </div>
         </div>
         <div class="kline-panel" id="marketKlinePanel">
           <div class="kline-toolbar">
             <span class="kline-status" id="marketKlineStatus">← / → 平移 · 滚轮缩放</span>
+            <span class="kline-ind-tag">BOLL 20,2</span><span class="kline-ind-tag">MACD 12,26,9</span>
             <span class="spacer"></span>
             <button class="btn small ghost kline-draw-btn" onclick="toggleKlineDraw('marketChart')" disabled>✎ 划线</button>
             <button class="btn small ghost kline-undo-btn" onclick="undoKlineDrawing('marketChart')" disabled>撤销</button>
             <button class="btn small ghost kline-clear-btn" onclick="clearKlineDrawings('marketChart')" disabled>清除</button>
             <button class="btn small ghost kline-fs-btn" onclick="toggleKlineFullscreen('marketKlinePanel','marketChart')">⛶ 全屏</button>
           </div>
+          <div class="kline-readout" id="marketKlineReadout"><span class="kl-empty">移动鼠标查看 K 线 OHLC · BOLL · MACD</span></div>
           <div class="chart-box kline-chart" id="marketChart"></div>
         </div>
         <div class="rotation-note" id="marketMeta">数据来源：东方财富公开接口 · 仅供学习研究</div>
@@ -268,6 +278,9 @@ async function viewMarket(params = {}) {
     <div class="market-tables">
       <div class="panel"><div class="panel-head"><h3>行业板块涨幅榜</h3><span class="sub">点击进入热力图</span></div><div class="panel-body no-pad"><table class="grid" id="industryTable"><thead><tr><th style="width:32%">板块</th><th>涨幅</th><th>成交额</th><th>领涨股</th></tr></thead><tbody><tr><td colspan="4" class="dim" style="text-align:center">加载中…</td></tr></tbody></table></div></div>
       <div class="panel"><div class="panel-head"><h3>概念板块涨幅榜</h3><span class="sub">点击进入热力图</span></div><div class="panel-body no-pad"><table class="grid" id="conceptTable"><thead><tr><th style="width:32%">板块</th><th>涨幅</th><th>成交额</th><th>领涨股</th></tr></thead><tbody><tr><td colspan="4" class="dim" style="text-align:center">加载中…</td></tr></tbody></table></div></div>
+    </div>
+    <div class="market-tables global-markets">
+      <div class="panel"><div class="panel-head"><h3>全球指数</h3><span class="sub">美股 / 港股 / 亚太 / 欧洲 · 东方财富公开行情</span></div><div class="panel-body no-pad"><table class="grid" id="globalTable"><thead><tr><th>市场</th><th>指数</th><th>最新</th><th>涨跌幅</th><th>涨跌额</th></tr></thead><tbody><tr><td colspan="5" class="dim" style="text-align:center">加载中…</td></tr></tbody></table></div></div>
     </div>`;
 
   try {
@@ -295,9 +308,34 @@ async function viewMarket(params = {}) {
     _marketState.type = b.dataset.t;
     drawMarketChart(_marketState.secid, _marketState.type);
   });
+  const more = $('#marketMore');
+  if (more) more.onchange = () => {
+    if (!more.value) return;
+    $$('#marketTabs button').forEach(x => x.classList.remove('active'));
+    _marketState.type = more.value;
+    drawMarketChart(_marketState.secid, more.value);
+    more.value = '';
+  };
 
   loadSectorRank('industry', '#industryTable', token);
   loadSectorRank('concept', '#conceptTable', token);
+  loadGlobalIndices(token);
+}
+
+async function loadGlobalIndices(token) {
+  const box = $('#globalTable tbody');
+  if (!box) return;
+  try {
+    const list = await API.ulist(GLOBAL_INDEXES.map(x => x[0]).join(','), 'f2,f3,f4,f12,f14');
+    if (token !== SZJ.token || !$('#globalTable')) return;
+    const rows = GLOBAL_INDEXES.map(([secid, name, region]) => {
+      const q = list.find(x => x.secid === secid || x.code === secid.split('.')[1]);
+      return `<tr><td class="dim">${region}</td><td>${esc(name)}</td><td class="${cls(q?.chg)}">${fmt(q?.price)}</td><td class="${cls(q?.chg)}">${fmtPct(q?.chg)}</td><td class="${cls(q?.chg)}">${fmtSigned(q?.chgAmt)}</td></tr>`;
+    }).join('');
+    box.innerHTML = rows || '<tr><td colspan="5" class="dim" style="text-align:center">暂无全球指数数据</td></tr>';
+  } catch (e) {
+    if (token === SZJ.token) box.innerHTML = '<tr><td colspan="5" class="dim" style="text-align:center">全球指数加载失败</td></tr>';
+  }
 }
 
 function fillMarketHead(q) {
@@ -346,49 +384,34 @@ async function drawMarketChart(secid, type) {
     title: { text: '图表加载中…', left: 'center', top: 'middle', textStyle: { color: '#6f7b8e', fontSize: 12 } },
   }));
   try {
-    if (type === 'trend') {
-      const t = await API.trends(secid);
+    if (type === 'trend' || type === '5d') {
+      const ndays = type === '5d' ? 5 : 1;
+      const t = await API.trends(secid, ndays);
       if (!$('#marketChart')) return;
-      if (!t.points.length) { setChart('marketChart', baseOption({ title: { text: '暂无分时数据', left: 'center', top: 'middle', textStyle: { color: '#6f7b8e', fontSize: 12 } } })); registerKlineChart('marketChart', { secid, period: 'trend', rows: [], panelId: 'marketKlinePanel' }); return; }
+      if (!t.points.length) { setChart('marketChart', baseOption({ title: { text: `暂无${type === '5d' ? '5日' : '分时'}数据`, left: 'center', top: 'middle', textStyle: { color: '#6f7b8e', fontSize: 12 } } })); registerKlineChart('marketChart', { secid, period: type, rows: [], panelId: 'marketKlinePanel' }); return; }
       const pre = t.prevClose;
+      const interval = type === '5d' ? Math.max(1, Math.floor(t.points.length / 8)) : 59;
       setChart('marketChart', baseOption({
         tooltip: Object.assign({}, TOOLTIP, { formatter: p => `${p[0].axisValue}<br>点位 ${fmt(p[0].data)}<br>均价 ${fmt(p[1]?.data)}` }),
         grid: { left: 10, right: 12, top: 20, bottom: 24, containLabel: true },
-        xAxis: { type: 'category', data: t.points.map(p => p.time), boundaryGap: false, axisLabel: { color: '#7f8b9f', fontSize: 9, interval: 59 }, axisLine: { lineStyle: { color: '#263043' } }, splitLine: { show: false } },
+        xAxis: { type: 'category', data: t.points.map(p => p.time), boundaryGap: false, axisLabel: { color: '#7f8b9f', fontSize: 9, interval }, axisLine: { lineStyle: { color: '#263043' } }, splitLine: { show: false } },
         yAxis: { type: 'value', scale: true, axisLabel: { color: '#7f8b9f', fontSize: 10 }, splitLine: { lineStyle: { color: '#18202d' } } },
         series: [
           { name: '点位', type: 'line', data: t.points.map(p => p.price), showSymbol: false, lineStyle: { color: '#ef4d4d', width: 1.4 }, areaStyle: { color: 'rgba(239,77,77,.08)' }, markLine: pre ? { silent: true, symbol: 'none', data: [{ yAxis: pre }], lineStyle: { color: '#4a5568', type: 'dashed' }, label: { color: '#7f8b9f', fontSize: 9, position: 'insideEndTop', formatter: '昨收 ' + fmt(pre) } } : undefined },
           { name: '均价', type: 'line', data: t.points.map(p => p.avg), showSymbol: false, lineStyle: { color: '#f0b429', width: 1, opacity: .8 } },
         ],
       }));
-      registerKlineChart('marketChart', { secid, period: 'trend', rows: [], baseSeries: [], panelId: 'marketKlinePanel' });
+      registerKlineChart('marketChart', { secid, period: type, rows: [], baseSeries: [], panelId: 'marketKlinePanel' });
     } else {
-      const map = { day: 101, week: 102, month: 103 };
-      const klt = map[type] || 101;
       // 指数走腾讯 K 线优先，避免东财 push2his 断连时 20 秒超时；
       // 个股仍走三级回退（东财 → 市场网关 → 腾讯）。
-      const rows = isIndexSecid(secid)
-        ? await API.indexKline(secid, klt, 200)
-        : await API.kline(secid, klt, 200);
+      const rows = await klineRowsForPeriod(secid, type, 220, isIndexSecid(secid));
       if (!$('#marketChart')) return;
       if (!rows.length) { setChart('marketChart', baseOption({ title: { text: '暂无K线数据', left: 'center', top: 'middle', textStyle: { color: '#6f7b8e', fontSize: 12 } } })); return; }
-      const dates = rows.map(r => r.date);
-      const baseSeries = [{ name: 'K线', type: 'candlestick', data: rows.map(r => [r.open, r.close, r.low, r.high]), itemStyle: { color: '#ef4d4d', color0: '#17b579', borderColor: '#ef4d4d', borderColor0: '#17b579' }, barMaxWidth: 10 }];
-      setChart('marketChart', baseOption({
-        tooltip: Object.assign({}, TOOLTIP, {
-          formatter: p => {
-            const d = rows[p[0].dataIndex];
-            if (!d) return '';
-            return `${d.date}<br>开 ${fmt(d.open)} 收 ${fmt(d.close)}<br>高 ${fmt(d.high)} 低 ${fmt(d.low)}<br>量 ${fmtVol(d.vol)}`;
-          },
-        }),
-        grid: { left: 10, right: 12, top: 24, bottom: 30, containLabel: true },
-        xAxis: { type: 'category', data: dates, boundaryGap: true, axisLine: AXIS.axisLine, axisLabel: { color: '#7f8b9f', fontSize: 9 }, splitLine: { show: false } },
-        yAxis: { scale: true, axisLabel: { color: '#7f8b9f', fontSize: 10 }, splitLine: { lineStyle: { color: '#18202d' } }, axisLine: { show: false } },
-        dataZoom: [{ type: 'inside', start: 35, end: 100 }],
-        series: baseSeries.concat(klineDrawingSeries(secid, type, rows)),
-      }));
-      registerKlineChart('marketChart', { secid, period: type, rows, baseSeries, panelId: 'marketKlinePanel' });
+      const pack = klineChartPack(rows, { start: rows.length < 80 ? 0 : 35 });
+      pack.option.series = pack.baseSeries.concat(klineDrawingSeries(secid, type, rows));
+      setChart('marketChart', pack.option);
+      registerKlineChart('marketChart', { secid, period: type, rows, baseSeries: pack.baseSeries, ind: pack.ind, readoutId: 'marketKlineReadout', panelId: 'marketKlinePanel' });
     }
   } catch (e) {
     if ($('#marketChart')) {
@@ -421,20 +444,29 @@ async function loadSectorRank(kind, sel, token) {
 }
 
 /* ---------------- 自选 ---------------- */
+let _watchQuotes = [];
+let _watchSelected = '';
+
 async function viewWatchlist() {
   const token = SZJ.token;
   const list = watchList();
   viewRoot.innerHTML = `
-    <div class="view-title"><h2>自选股</h2><p>${list.length ? `共 ${list.length} 只 · 按涨跌幅排序` : '搜索股票后加入自选'}</p></div>
+    <div class="view-title"><h2>自选股</h2><p>${list.length ? `共 ${list.length} 只 · 按涨跌幅排序 · 右侧共享盘口` : '搜索股票后加入自选'}</p></div>
     <div class="toolbar">
       <button class="btn" onclick="go('watchlist')">刷新行情</button>
       <button class="btn ghost" onclick="go('screener')">去筛选器挑股</button>
       <span class="spacer"></span>
       <button class="btn ghost" onclick="exportWatch()">导出自选</button>
     </div>
-    <div class="panel">
-      <div class="panel-head"><h3>自选列表</h3><span class="sub">点击行查看个股详情</span><span class="spacer"></span><span class="dim" id="watchTime"></span></div>
-      <div class="panel-body no-pad" id="watchBody">${loadingHtml('正在读取自选行情…')}</div>
+    <div class="watch-layout">
+      <div class="panel watch-table-panel">
+        <div class="panel-head"><h3>自选列表</h3><span class="sub">点击行切换盘口</span><span class="spacer"></span><span class="dim" id="watchTime"></span></div>
+        <div class="panel-body no-pad" id="watchBody">${loadingHtml('正在读取自选行情…')}</div>
+      </div>
+      <div class="panel watch-board-panel" id="watchBoard">
+        <div class="panel-head"><h3>共享盘口</h3><span class="sub">选中个股实时快照</span></div>
+        <div class="panel-body" id="watchBoardBody"><div class="empty-mini">点击左侧任意自选股查看盘口</div></div>
+      </div>
     </div>`;
 
   if (!list.length) {
@@ -452,7 +484,10 @@ async function viewWatchlist() {
     if (!quotes.length) quotes = await API.ulist(list.map(x => x.secid).join(','), 'f2,f3,f4,f6,f8,f9,f10,f12,f13,f14,f62,f100,f184');
     if (token !== SZJ.token) return;
     quotes.sort((a, b) => (b.chg == null ? -99 : b.chg) - (a.chg == null ? -99 : a.chg));
+    _watchQuotes = quotes;
+    _watchSelected = _watchSelected && quotes.some(q => q.code === _watchSelected) ? _watchSelected : quotes[0]?.code || '';
     renderWatchTable(quotes);
+    if (_watchSelected) selectWatchStock(_watchSelected);
     startWatchStream(list.map(x => x.secid), rows => updateWatchPrices(rows));
   } catch (e) {
     if (token === SZJ.token) $('#watchBody').innerHTML = errHtml(e.message, 'watchlist');
@@ -466,8 +501,8 @@ function renderWatchTable(quotes) {
   body.innerHTML = `<table class="grid">
     <thead><tr><th style="width:22%">名称</th><th>最新</th><th>涨跌幅</th><th>涨跌额</th><th>成交额</th><th>换手</th><th>量比</th><th>市盈率</th><th>主力净流入</th><th style="width:14%">操作</th></tr></thead>
     <tbody>${quotes.map(s => `
-      <tr data-code="${esc(s.code)}">
-        <td onclick="openStock({code:'${esc(s.code)}',name:'${esc(s.name)}',secid:'${esc(s.secid)}'})" style="cursor:pointer"><div class="name"><span>${esc(s.name)}</span><span class="code">${esc(s.code)}</span></div></td>
+      <tr data-code="${esc(s.code)}" class="${s.code === _watchSelected ? 'active-row' : ''}" onclick="selectWatchStock('${esc(s.code)}')" style="cursor:pointer">
+        <td><div class="name"><span>${esc(s.name)}</span><span class="code">${esc(s.code)}</span></div></td>
         <td class="num ${cls(s.chg)}" data-f="price">${fmt(s.price)}</td>
         <td class="num ${cls(s.chg)}" data-f="chg">${fmtPct(s.chg)}</td>
         <td class="num ${cls(s.chgAmt)}" data-f="chgAmt">${fmtSigned(s.chgAmt)}</td>
@@ -476,8 +511,81 @@ function renderWatchTable(quotes) {
         <td class="num" data-f="volRatio">${fmt(s.volRatio)}</td>
         <td class="num" data-f="pe">${fmt(s.pe)}</td>
         <td class="num ${cls(s.mainIn)}" data-f="mainIn">${s.mainIn == null ? '--' : fmtAmt(s.mainIn)}</td>
-        <td class="watch-actions"><button class="btn small ghost" onclick="event.stopPropagation();openStockNote('${esc(s.code)}','${esc(s.name)}')">笔记</button><button class="btn small" onclick="event.stopPropagation();removeWatch('${esc(s.code)}')">移除</button></td>
+        <td class="watch-actions"><button class="btn small ghost" onclick="event.stopPropagation();openStock({code:'${esc(s.code)}',name:'${esc(s.name)}',secid:'${esc(s.secid)}'})">详情</button><button class="btn small" onclick="event.stopPropagation();removeWatch('${esc(s.code)}')">移除</button></td>
       </tr>`).join('')}</tbody></table>`;
+}
+
+function watchBoardMetric(label, value, className = '') {
+  return `<div class="board-stat"><label>${label}</label><b class="${className}">${value}</b></div>`;
+}
+
+async function selectWatchStock(code) {
+  _watchSelected = code;
+  $$('#watchBody tr').forEach(tr => tr.classList.toggle('active-row', tr.dataset.code === code));
+  const q = _watchQuotes.find(x => x.code === code);
+  const box = $('#watchBoardBody');
+  if (!box || !q) return;
+  const pos = q.high && q.low && q.price != null && q.high !== q.low ? Math.max(0, Math.min(100, (q.price - q.low) / (q.high - q.low) * 100)) : 0;
+  box.innerHTML = `
+    <div class="board-head"><div><div class="board-name">${esc(q.name)} <span class="code">${esc(q.code)}</span></div><div class="board-sub">${esc(q.industry || '所属行业待同步')} · 共享盘口</div></div>
+      <b class="board-price ${cls(q.chg)}">${fmt(q.price)}</b></div>
+    <div class="board-range"><span>${fmt(q.low)}</span><div class="board-range-track"><i style="left:${pos.toFixed(1)}%"></i></div><span>${fmt(q.high)}</span></div>
+    <div class="board-grid">
+      ${watchBoardMetric('今开', fmt(q.open), cls(q.open - q.prevClose))}
+      ${watchBoardMetric('昨收', fmt(q.prevClose))}
+      ${watchBoardMetric('最高', fmt(q.high), cls(q.high - q.prevClose))}
+      ${watchBoardMetric('最低', fmt(q.low), cls(q.low - q.prevClose))}
+      ${watchBoardMetric('涨跌幅', fmtPct(q.chg), cls(q.chg))}
+      ${watchBoardMetric('涨跌额', fmtSigned(q.chgAmt), cls(q.chgAmt))}
+      ${watchBoardMetric('成交额', fmtAmt(q.amount))}
+      ${watchBoardMetric('成交量', fmtVol(q.vol))}
+      ${watchBoardMetric('换手率', fmt(q.turnover) + '%')}
+      ${watchBoardMetric('量比', fmt(q.volRatio))}
+      ${watchBoardMetric('振幅', fmt(q.amp) + '%')}
+      ${watchBoardMetric('市盈率', fmt(q.pe))}
+      ${watchBoardMetric('总市值', fmtAmt(q.mktCap))}
+      ${watchBoardMetric('流通市值', fmtAmt(q.floatCap))}
+      ${watchBoardMetric('主力净流入', q.mainIn == null ? '--' : fmtAmt(q.mainIn), cls(q.mainIn))}
+      ${watchBoardMetric('主力占比', q.mainPct == null ? '--' : fmt(q.mainPct) + '%', cls(q.mainPct))}
+    </div>
+    <div class="board-actions">
+      <button class="btn primary" onclick="openStock({code:'${esc(q.code)}',name:'${esc(q.name)}',secid:'${esc(q.secid)}'})">打开个股详情</button>
+      <button class="btn ghost" onclick="openStockNote('${esc(q.code)}','${esc(q.name)}')">✎ 笔记</button>
+      <button class="btn ghost" onclick="go('heatmap',{mode:'watch'})">看自选热力图</button>
+    </div>`;
+  try {
+    const stats = await API.stock(q.secid);
+    if (!stats || _watchSelected !== code || !$('#watchBoardBody')) return;
+    const merged = { ...q, ...stats };
+    const sub = document.querySelector('.board-sub');
+    if (sub && merged.industry) sub.textContent = `${merged.industry} · 共享盘口`;
+    const statsBox = $('#watchBoardBody');
+    if (statsBox) {
+      const current = _watchQuotes.find(x => x.code === code);
+      if (current) Object.assign(current, stats);
+      const extra = statsBox.querySelector('.board-grid');
+      if (extra) {
+        extra.innerHTML = [
+          watchBoardMetric('今开', fmt(merged.open), cls(merged.open - merged.prevClose)),
+          watchBoardMetric('昨收', fmt(merged.prevClose)),
+          watchBoardMetric('最高', fmt(merged.high), cls(merged.high - merged.prevClose)),
+          watchBoardMetric('最低', fmt(merged.low), cls(merged.low - merged.prevClose)),
+          watchBoardMetric('涨跌幅', fmtPct(merged.chg), cls(merged.chg)),
+          watchBoardMetric('涨跌额', fmtSigned(merged.chgAmt), cls(merged.chgAmt)),
+          watchBoardMetric('成交额', fmtAmt(merged.amount)),
+          watchBoardMetric('成交量', fmtVol(merged.vol)),
+          watchBoardMetric('换手率', fmt(merged.turnover) + '%'),
+          watchBoardMetric('量比', fmt(merged.volRatio)),
+          watchBoardMetric('振幅', fmt(merged.amp) + '%'),
+          watchBoardMetric('市盈率', fmt(merged.pe)),
+          watchBoardMetric('总市值', fmtAmt(merged.mktCap)),
+          watchBoardMetric('流通市值', fmtAmt(merged.floatCap)),
+          watchBoardMetric('主力净流入', merged.mainIn == null ? '--' : fmtAmt(merged.mainIn), cls(merged.mainIn)),
+          watchBoardMetric('主力占比', merged.mainPct == null ? '--' : fmt(merged.mainPct) + '%', cls(merged.mainPct)),
+        ].join('');
+      }
+    }
+  } catch (e) { /* 盘口快照已足够，详情接口失败不打断 */ }
 }
 
 function updateWatchPrices(rows) {
@@ -503,6 +611,14 @@ function updateWatchPrices(rows) {
   });
   const t = $('#watchTime');
   if (t) t.textContent = '更新 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  if (_watchSelected) {
+    const cur = _watchQuotes.find(x => x.code === _watchSelected);
+    const board = $('#watchBoardBody');
+    if (cur && board) {
+      const price = board.querySelector('.board-price');
+      if (price && cur.price != null) { price.textContent = fmt(cur.price); price.className = 'board-price ' + cls(cur.chg); }
+    }
+  }
 }
 
 function removeWatch(code) {

@@ -1,7 +1,7 @@
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 2, 0, 0),
-    prodvers=(1, 2, 0, 0),
+    filevers=(1, 4, 0, 0),
+    prodvers=(1, 4, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,12 +17,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', '山楂卷终端'),
             StringStruct('FileDescription', '山楂卷 · A股复盘终端'),
-            StringStruct('FileVersion', '1.2.0.0'),
+            StringStruct('FileVersion', '1.4.0.0'),
             StringStruct('InternalName', 'ShanZhaJuanTerminal'),
             StringStruct('LegalCopyright', '本地个人使用'),
             StringStruct('OriginalFilename', '山楂卷终端.exe'),
             StringStruct('ProductName', '山楂卷终端'),
-            StringStruct('ProductVersion', '1.2.0.0')
+            StringStruct('ProductVersion', '1.4.0.0')
           ]
         )
       ]
@@ -30,3 +30,5 @@ VSVersionInfo(
     VarFileInfo([VarStruct('Translation', [2052, 1200])])
   ]
 )
+
+
