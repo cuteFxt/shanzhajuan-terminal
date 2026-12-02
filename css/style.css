@@ -452,6 +452,9 @@ a{color:var(--blue);text-decoration:none}
 .kline-legend .lg i.boll-band{height:7px;border:1px solid rgba(240,180,41,.6);background:linear-gradient(90deg,rgba(240,180,41,.85),rgba(240,180,41,.12))}
 .kline-legend .lg i.boll-mid{background:#bec9de;opacity:.85}
 .kline-legend .lg i.dea{background:#f0b429}
+.kline-legend .lg i.trade-buy,.kline-legend .lg i.trade-sell{width:7px;height:7px;border-radius:50%;border:1px solid rgba(255,255,255,.45)}
+.kline-legend .lg i.trade-buy{background:#ef5350}
+.kline-legend .lg i.trade-sell{background:#26a69a}
 .kline-legend .hint{color:#66758c;font-size:9.5px;white-space:nowrap;margin-left:auto}
 .kline-panel .kline-chart{min-height:0}
 .kline-panel.kline-fullscreen{position:fixed;inset:0;width:100vw;height:100vh;z-index:150;background:#0b111a;border:0;border-radius:0;padding:0;box-shadow:none}

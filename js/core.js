@@ -904,6 +904,181 @@ function klineChangeInfo(rows, i) {
   const pct = prev ? (+d.close / prev - 1) * 100 : 0;
   return { pct, color: pct > 0 ? '#ff8078' : pct < 0 ? '#41c79a' : '#93a0b4' };
 }
+/* ---------------- K线买卖点：持仓 / 历史清仓 ---------------- */
+function klineTradeMarksOn() {
+  return Store.get('klineTradeMarks', true) !== false;
+}
+
+function klineTradeEvents(secid) {
+  if (typeof positionRawData !== 'function') return [];
+  const target = String(secid || '').trim().toUpperCase();
+  const code = target.split('.').pop();
+  const list = positionRawData().filter(p => {
+    const ps = String(p.secid || '').toUpperCase();
+    return target.includes('.') ? ps === target : p.code === code;
+  });
+  const out = [];
+  list.forEach((p, pi) => {
+    out.push({
+      kind: 'buy', label: '买', date: p.buyDate, price: p.cost, qty: p.qty,
+      name: p.name, status: p.status, cost: p.cost, key: `${pi}:buy`,
+    });
+    if (p.status === 'closed' && p.sellDate && p.sellPrice != null) {
+      out.push({
+        kind: 'sell', label: '卖', date: p.sellDate, price: p.sellPrice, qty: p.qty,
+        name: p.name, status: p.status, cost: p.cost,
+        pnl: (p.sellPrice - p.cost) * p.qty,
+        key: `${pi}:sell`,
+      });
+    }
+  });
+  const seen = new Set();
+  return out
+    .filter(e => /^\d{4}-\d{2}-\d{2}$/.test(String(e.date || '')) && Number.isFinite(+e.price) && +e.price > 0)
+    .filter(e => {
+      const k = `${e.date}|${e.kind}|${e.price}|${e.qty}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    })
+    .sort((a, b) => a.date.localeCompare(b.date) || (a.kind === 'buy' ? -1 : 1));
+}
+
+function klineTradeRowIndex(rows, date, period = 'day') {
+  const target = String(date || '').slice(0, 10);
+  if (!rows?.length || !target) return -1;
+  const rowDate = r => String(r?.date || '').slice(0, 10);
+  const exact = rows.findIndex(r => rowDate(r) === target);
+  if (exact >= 0) return exact;
+  if (['60m', '30m', '15m', '5m', '1m'].includes(period)) {
+    return rows.findIndex(r => String(r?.date || '').startsWith(target + ' '));
+  }
+  const q = `${target.slice(0, 4)}Q${Math.floor((+target.slice(5, 7) - 1) / 3) + 1}`;
+  const qi = rows.findIndex(r => String(r?.date || '') === q);
+  if (qi >= 0) return qi;
+  const yi = rows.findIndex(r => String(r?.date || '') === target.slice(0, 4));
+  if (yi >= 0) return yi;
+  const mi = rows.findIndex(r => String(r?.date || '').startsWith(target.slice(0, 7)));
+  if (mi >= 0) return mi;
+  // 周/月/季/年K的横轴是区间末交易日，用最近的交易日吸附；
+  // 超过该周期的合理范围就不画，避免把多年前的交易点硬贴到最早一根K线上。
+  const maxDays = { week: 10, month: 45, quarter: 100, year: 400 }[period] || 5;
+  let best = -1, bestDiff = Infinity;
+  rows.forEach((r, i) => {
+    const d = new Date(rowDate(r) + 'T00:00:00');
+    if (Number.isNaN(d.getTime())) return;
+    const diff = Math.abs(d - new Date(target + 'T00:00:00'));
+    if (diff < bestDiff) { bestDiff = diff; best = i; }
+  });
+  return bestDiff <= maxDays * 86400000 ? best : -1;
+}
+
+function klineTradeIndexes(ctx) {
+  if (!ctx?.rows?.length) return [];
+  return klineTradeEvents(ctx.secid)
+    .map(e => {
+      const idx = klineTradeRowIndex(ctx.rows, e.date, ctx.period);
+      return idx >= 0 ? { ...e, idx } : null;
+    })
+    .filter(Boolean);
+}
+
+function klineTradeHistoryLimit(secid, base, period = 'day') {
+  if (!klineTradeEvents(secid).length || period !== 'day') return base;
+  const oldest = klineTradeEvents(secid)[0]?.date;
+  const days = Math.ceil((Date.now() - new Date(oldest + 'T00:00:00').getTime()) / 86400000);
+  return Math.min(1000, Math.max(base, Math.round(Math.max(0, days) * 0.72) + 60));
+}
+
+function klineTradeSeries(ctx) {
+  if (!ctx?.tradeVisible || !ctx.rows?.length) return null;
+  if (!['day', 'week', 'month', 'quarter', 'year', '60m', '30m', '15m', '5m', '1m'].includes(ctx.period)) return null;
+  const events = klineTradeIndexes(ctx);
+  if (!events.length) return null;
+  return {
+    id: 'kline-trade-marks',
+    name: '买卖点',
+    type: 'scatter',
+    xAxisIndex: 0,
+    yAxisIndex: 0,
+    z: 12,
+    symbol: 'pin',
+    symbolSize: 34,
+    data: events.map(e => ({
+      name: e.label,
+      value: [e.idx, +e.price],
+      itemStyle: {
+        color: e.kind === 'buy' ? '#ef5350' : '#26a69a',
+        borderColor: '#f5f8ff',
+        borderWidth: 1,
+        shadowBlur: 6,
+        shadowColor: e.kind === 'buy' ? 'rgba(239,83,80,.45)' : 'rgba(38,166,154,.45)',
+      },
+      label: { formatter: e.label },
+      _trade: e,
+    })),
+    label: {
+      show: true, position: 'inside', color: '#fff', fontSize: 10,
+      fontWeight: 700, offset: [0, -2],
+    },
+    tooltip: {
+      trigger: 'item',
+      backgroundColor: 'rgba(12,18,28,.97)',
+      borderColor: '#34445e',
+      textStyle: { color: '#dfe6f2', fontSize: 10.5 },
+      formatter: p => {
+        const e = p.data?._trade;
+        if (!e) return '';
+        const qty = Number.isFinite(+e.qty) ? (+e.qty).toLocaleString('zh-CN', { maximumFractionDigits: 2 }) : '--';
+        const amount = Number.isFinite(+e.price) && Number.isFinite(+e.qty) ? e.price * e.qty : null;
+        const pnl = e.kind === 'sell' && Number.isFinite(+e.pnl) ? e.pnl : null;
+        return `<div style="min-width:196px;line-height:1.65">
+          <b style="color:${e.kind === 'buy' ? '#ff8a80' : '#55d3ab'}">${e.kind === 'buy' ? '买入' : '卖出'} ${esc(e.name)}</b><br>
+          ${esc(e.date)} · ${fmt(e.price)} × ${qty} 股<br>
+          ${e.kind === 'buy' ? '买入金额' : '卖出金额'} ${fmtAmt(amount)}${pnl == null ? '' : `<br>已实现盈亏 <span style="color:${pnl >= 0 ? '#ff8078' : '#41c79a'}">${fmtPosMoney(pnl)}</span>`}
+          <br><span style="color:#7f8b9f">${e.status === 'closed' ? '历史清仓记录' : '当前持仓记录'}</span>
+        </div>`;
+      },
+    },
+  };
+}
+
+function updateKlineTradeLegend(panel, ctx, count) {
+  if (!panel) return;
+  let el = panel.querySelector('.kline-trade-legend');
+  if (!count || !ctx?.tradeVisible) {
+    if (el) el.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement('span');
+    el.className = 'lg kline-trade-legend';
+    el.title = 'K线上的买卖点来自持仓与历史清仓记录';
+    el.innerHTML = '<i class="trade-buy"></i>买点<i class="trade-sell"></i>卖点';
+    const legend = panel.querySelector('.kline-legend');
+    const hint = legend?.querySelector('.hint');
+    legend?.insertBefore(el, hint || null);
+  }
+}
+
+function toggleKlineTradeMarks(chartId) {
+  const ctx = _klineCtx.get(chartId);
+  if (!ctx) return;
+  const events = klineTradeEvents(ctx.secid);
+  if (!events.length) {
+    toast('这只股票没有持仓或历史清仓记录', 'err');
+    return;
+  }
+  const next = !klineTradeMarksOn();
+  Store.set('klineTradeMarks', next);
+  for (const c of _klineCtx.values()) {
+    c.tradeVisible = next;
+    if (c.baseSeries?.length && c.panelId && document.getElementById(c.panelId)) applyKlineDrawings(c);
+    updateKlineToolbar(c);
+  }
+  toast(next ? `已显示 ${events.length} 个买卖点` : '已隐藏买卖点', 'ok');
+}
+
 function klineTooltipHtml(rows, ind, i) {
   const d = rows[i];
   if (!d) return '';
@@ -952,7 +1127,17 @@ function klineChartPack(rows, opts = {}) {
     { name: 'DIF', type: 'line', xAxisIndex: 2, yAxisIndex: 2, data: macd.dif, showSymbol: false, connectNulls: false, lineStyle: { width: 1, color: '#dbe6ff' }, z: 4 },
     { name: 'DEA', type: 'line', xAxisIndex: 2, yAxisIndex: 2, data: macd.dea, showSymbol: false, connectNulls: false, lineStyle: { width: 1, color: '#f0b429' }, z: 4 },
   );
-  const start = Number.isFinite(opts.start) ? opts.start : 38;
+  let start = Number.isFinite(opts.start) ? opts.start : 38;
+  if (opts.secid && klineTradeMarksOn()) {
+    const tradeIndexes = klineTradeEvents(opts.secid)
+      .map(e => klineTradeRowIndex(rows, e.date, opts.period || 'day'))
+      .filter(i => i >= 0);
+    if (tradeIndexes.length) {
+      // dataZoom.start 是百分比，不是行号；把最早买卖点转成百分比，留 10 根 K 线的左边距，避免标记被裁掉。
+      const firstPct = Math.max(0, (Math.min(...tradeIndexes) - 10) / Math.max(1, rows.length) * 100);
+      start = Math.min(start, firstPct);
+    }
+  }
   const option = {
     backgroundColor: 'transparent',
     animation: false,
@@ -1239,6 +1424,8 @@ function klinePointFromEvent(ctx, ev) {
 function applyKlineDrawings(ctx) {
   if (!ctx?.baseSeries) return;
   const series = ctx.baseSeries.concat(klineDrawingSeries(ctx));
+  const trade = klineTradeSeries(ctx);
+  if (trade) series.push(trade);
   ctx.chart.setOption({ series }, { replaceMerge: ['series'] });
 }
 function setKlineStatus(ctx, text) {
@@ -1261,6 +1448,17 @@ function updateKlineToolbar(ctx) {
   }
   if (undoBtn) undoBtn.disabled = !canDraw || !ctx.lines.length;
   if (clearBtn) clearBtn.disabled = !canDraw || !ctx.lines.length;
+  const tradeBtn = panel.querySelector('.kline-trade-btn');
+  const tradeCount = canDraw ? klineTradeEvents(ctx.secid).length : 0;
+  if (tradeBtn) {
+    tradeBtn.disabled = !tradeCount;
+    tradeBtn.classList.toggle('active', !!tradeCount && !!ctx.tradeVisible);
+    tradeBtn.textContent = tradeCount ? `买卖点 ${ctx.tradeVisible ? '开' : '关'} ${tradeCount}` : '买卖点';
+    tradeBtn.title = tradeCount
+      ? `显示或隐藏持仓/历史清仓记录的买卖点（共 ${tradeCount} 个）`
+      : '这只股票没有持仓或历史清仓记录';
+  }
+  updateKlineTradeLegend(panel, ctx, tradeCount);
   panel.classList.toggle('draw-mode', !!ctx.drawMode);
   const toolSel = panel.querySelector('.kline-tool-select');
   if (toolSel) toolSel.value = ctx.tool || 'trend';
@@ -1326,6 +1524,7 @@ function setKlineDrawOption(chartId, key, value) {
     drawColor: '#f0b429',
     drawStyle: 'solid',
     drawWidth: 1.5,
+    tradeVisible: klineTradeMarksOn(),
     lines: period === 'trend' ? [] : klineSavedLines(opts.secid || '', period),
   };
   ctx.handler = ev => {
@@ -1430,6 +1629,7 @@ function setKlineDrawOption(chartId, key, value) {
   chart.on('updateAxisPointer', ctx.axisHandler);
   chart.__szjKline = ctx;
   _klineCtx.set(chartId, ctx);
+  if (ctx.baseSeries.length) applyKlineDrawings(ctx);
   updateKlineReadout(ctx, ctx.rows.length - 1);
   updateKlineToolbar(ctx);
   return ctx;
@@ -1762,6 +1962,7 @@ async function openStock(q) {
           <span class="kline-status" id="stockKlineStatus">← / → 平移 · 滚轮缩放</span>
           <span class="kline-ind-tag">BOLL 20,2</span><span class="kline-ind-tag">MACD 12,26,9</span>
           <span class="spacer"></span>
+          <button class="btn small ghost kline-trade-btn" onclick="toggleKlineTradeMarks('stockModalChart')">买卖点</button>
           ${klineDrawToolsHTML('stockModalChart')}
           <button class="btn small ghost kline-draw-btn" onclick="toggleKlineDraw('stockModalChart')" disabled>✎ 划线</button>
           <button class="btn small ghost kline-undo-btn" onclick="undoKlineDrawing('stockModalChart')" disabled>撤销</button>
@@ -1846,9 +2047,9 @@ async function drawStockChart(secid, type) {
       }));
       registerKlineChart('stockModalChart', { secid, period: type, rows: [], baseSeries: [], panelId: 'stockKlinePanel' });
     } else {
-      const rows = await klineRowsForPeriod(secid, type, 260, false);
+      const rows = await klineRowsForPeriod(secid, type, klineTradeHistoryLimit(secid, 260, type), false);
       if (!rows.length) { toast('暂无K线数据', 'err'); return; }
-      const pack = klineChartPack(rows, { start: rows.length < 80 ? 0 : 40 });
+      const pack = klineChartPack(rows, { start: rows.length < 80 ? 0 : 40, secid, period: type });
       pack.option.series = pack.baseSeries.concat(klineDrawingSeries({ secid, period: type, rows }));
       setChart('stockModalChart', pack.option);
       registerKlineChart('stockModalChart', { secid, period: type, rows, baseSeries: pack.baseSeries, ind: pack.ind, readoutId: 'stockKlineReadout', panelId: 'stockKlinePanel' });

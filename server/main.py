@@ -33,7 +33,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-APP_VERSION = "1.4.5"
+APP_VERSION = "1.4.6"
 
 # 必须在创建任何窗口前声明 DPI 感知，否则 150% 缩放下 GetSystemMetrics 只返回逻辑尺寸。
 if os.name == "nt":

@@ -264,6 +264,7 @@ async function viewMarket(params = {}) {
             <span class="kline-status" id="marketKlineStatus">← / → 平移 · 滚轮缩放</span>
             <span class="kline-ind-tag">BOLL 20,2</span><span class="kline-ind-tag">MACD 12,26,9</span>
             <span class="spacer"></span>
+            <button class="btn small ghost kline-trade-btn" onclick="toggleKlineTradeMarks('marketChart')">买卖点</button>
             ${klineDrawToolsHTML('marketChart')}
             <button class="btn small ghost kline-draw-btn" onclick="toggleKlineDraw('marketChart')" disabled>✎ 划线</button>
             <button class="btn small ghost kline-undo-btn" onclick="undoKlineDrawing('marketChart')" disabled>撤销</button>
@@ -416,10 +417,10 @@ async function drawMarketChart(secid, type) {
     } else {
       // 指数走腾讯 K 线优先，避免东财 push2his 断连时 20 秒超时；
       // 个股仍走三级回退（东财 → 市场网关 → 腾讯）。
-      const rows = await klineRowsForPeriod(secid, type, 220, isIndexSecid(secid));
+      const rows = await klineRowsForPeriod(secid, type, klineTradeHistoryLimit(secid, 220, type), isIndexSecid(secid));
       if (!$('#marketChart')) return;
       if (!rows.length) { setChart('marketChart', baseOption({ title: { text: '暂无K线数据', left: 'center', top: 'middle', textStyle: { color: '#6f7b8e', fontSize: 12 } } })); return; }
-      const pack = klineChartPack(rows, { start: rows.length < 80 ? 0 : 35 });
+      const pack = klineChartPack(rows, { start: rows.length < 80 ? 0 : 35, secid, period: type });
       pack.option.series = pack.baseSeries.concat(klineDrawingSeries({ secid, period: type, rows }));
       setChart('marketChart', pack.option);
       registerKlineChart('marketChart', { secid, period: type, rows, baseSeries: pack.baseSeries, ind: pack.ind, readoutId: 'marketKlineReadout', panelId: 'marketKlinePanel' });
