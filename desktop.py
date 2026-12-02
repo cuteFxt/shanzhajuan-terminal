@@ -305,7 +305,7 @@ def main() -> int:
 
     host = args.host
     port = int(args.port)
-    url = f"http://127.0.0.1:{port}/index.html?view=home"
+    url = f"http://127.0.0.1:{port}/index.html?view=home&v={version}"
 
     existing = _health(port)
     if existing:

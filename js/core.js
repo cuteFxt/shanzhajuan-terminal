@@ -1228,19 +1228,45 @@ function clearKlineDrawings(chartId) {
   updateKlineToolbar(ctx);
   toast('已清除划线');
 }
-function toggleKlineFullscreen(panelId, chartId) {
-  const panel = document.getElementById(panelId);
-  if (!panel) return;
-  const on = panel.classList.toggle('kline-fullscreen');
+function setKlineFullscreenUi(panel, on) {
   const btn = panel.querySelector('.kline-fs-btn');
   if (btn) btn.textContent = on ? '⤢ 退出霸屏' : '⛶ 霸屏';
   const any = document.querySelector('.kline-panel.kline-fullscreen');
   document.body.classList.toggle('kline-fs-open', !!any);
+}
+function toggleKlineFullscreen(panelId, chartId) {
+  const panel = document.getElementById(panelId);
+  if (!panel) return;
+  const on = !panel.classList.contains('kline-fullscreen');
+  panel.classList.toggle('kline-fullscreen', on);
+  setKlineFullscreenUi(panel, on);
+  if (on) {
+    // 真正进入浏览器全屏，连任务栏一起让位；失败时仍保留窗口内霸屏。
+    try {
+      if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      }
+    } catch (e) { /* 浏览器不支持时忽略 */ }
+  } else if (document.fullscreenElement) {
+    try { document.exitFullscreen().catch(() => {}); } catch (e) { }
+  }
   setTimeout(() => {
     const chart = getChart(chartId);
     if (chart) chart.resize();
-  }, 80);
+  }, 120);
 }
+document.addEventListener('fullscreenchange', () => {
+  if (document.fullscreenElement) return;
+  const panel = document.querySelector('.kline-panel.kline-fullscreen');
+  if (!panel) return;
+  panel.classList.remove('kline-fullscreen');
+  setKlineFullscreenUi(panel, false);
+  const chartId = panel.querySelector('.kline-chart')?.id;
+  setTimeout(() => {
+    const chart = chartId ? getChart(chartId) : null;
+    if (chart) chart.resize();
+  }, 120);
+});
 function activeKlineContext() {
   if ($('#stockModalChart')) return _klineCtx.get('stockModalChart') || null;
   if (SZJ.currentView === 'market') return _klineCtx.get('marketChart') || null;

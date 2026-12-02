@@ -31,7 +31,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.4.2"
 
 
 def _asset_dir() -> Path:
@@ -1358,6 +1358,7 @@ def _main() -> None:
 
 if __name__ == "__main__":
     _main()
+
 
 
 
