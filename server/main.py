@@ -33,7 +33,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-APP_VERSION = "1.4.6"
+APP_VERSION = "1.4.7"
 
 # 必须在创建任何窗口前声明 DPI 感知，否则 150% 缩放下 GetSystemMetrics 只返回逻辑尺寸。
 if os.name == "nt":
@@ -545,7 +545,7 @@ def _tx_board_payload(items: list[dict[str, Any]], kind: str, sort: str) -> dict
             "f20": (lambda x: x * 10000 * 10000 if x is not None else None)(_f(it.get("zsz"))),
             "f21": (lambda x: x * 10000 * 10000 if x is not None else None)(_f(it.get("ltsz"))),
             "f62": (lambda x: x * 10000 if x is not None else None)(_f(it.get("zljlr"))),
-            "f100": "行业板块" if kind == "industry" else "概念板块",
+            "f100": "二级行业" if kind == "industry2" else ("行业板块" if kind == "industry" else "概念板块"),
             "f104": up,
             "f105": down,
             "f106": 0,
@@ -814,7 +814,7 @@ async def _sina_rank_list(sort: str, asc: int, num: int) -> list[dict[str, Any]]
 
 
 async def _tx_board_list(kind: str, count: int, sort: str) -> list[dict[str, Any]]:
-    board_type = {"industry": "hy", "concept": "gn", "region": "dy"}.get(kind, "hy")
+    board_type = {"industry": "hy", "industry2": "hy2", "concept": "gn", "region": "dy"}.get(kind, "hy")
     url = (
         "https://proxy.finance.qq.com/cgi/cgi-bin/rank/pt/getRank"
         f"?board_type={board_type}&sort_type=turnover&direct=down&offset=0&count={max(1, min(count, 200))}"
@@ -1262,7 +1262,7 @@ async def tx_board(
     sort: str = "f3",
 ) -> JSONResponse:
     """腾讯板块榜单兜底：行业/概念，含涨跌幅、成交额、主力净流入。"""
-    board_type = {"industry": "hy", "concept": "gn", "region": "dy"}.get(kind, "hy")
+    board_type = {"industry": "hy", "industry2": "hy2", "concept": "gn", "region": "dy"}.get(kind, "hy")
     count = max(1, min(int(count), 200))
     sort = sort if sort in {"f3", "f62", "f6"} else "f3"
     url = (

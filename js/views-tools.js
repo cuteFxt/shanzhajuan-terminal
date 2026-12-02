@@ -608,71 +608,399 @@ function renderRotationRRG(list) {
 }
 
 /* ---------------- 资金监控 ---------------- */
-let _fundKind = 'stock';
+let _fundKind = 'industry';
+let _fundSort = 'mainIn';
+let _fundFilter = 'all';
+let _fundRows = [];
+let _fundUpdated = '';
+
+function fundRowKey(x) { return String(x.secid || x.code || x.name || ''); }
+function fundShortName(name, n = 6) {
+  const s = String(name || '');
+  return s.length > n ? s.slice(0, n - 1) + '…' : s;
+}
+function fundActivityMap(rows) {
+  const vals = rows.map(x => Math.abs(+x.mainIn || 0)).sort((a, b) => a - b);
+  const n = vals.length;
+  const map = new Map();
+  rows.forEach(x => {
+    const v = Math.abs(+x.mainIn || 0);
+    let lo = 0, hi = n;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (vals[mid] < v) lo = mid + 1; else hi = mid; }
+    map.set(fundRowKey(x), n <= 1 ? 0 : +(lo / (n - 1)).toFixed(2));
+  });
+  return map;
+}
+function fundZtCountMap(pool, names) {
+  const map = new Map();
+  const list = names.filter(Boolean);
+  const resolve = hy => {
+    const h = String(hy || '').trim();
+    if (!h) return '';
+    let hit = list.find(n => n === h);
+    if (!hit) hit = list.find(n => n.startsWith(h));
+    if (!hit) hit = list.find(n => h.startsWith(n));
+    return hit || '';
+  };
+  (pool || []).forEach(x => {
+    const name = resolve(x.hybk);
+    if (name) map.set(name, (map.get(name) || 0) + 1);
+  });
+  return map;
+}
+function fundFilteredRows() {
+  let rows = _fundRows.slice();
+  if (_fundFilter === 'up') rows = rows.filter(x => (+x.chg || 0) > 0);
+  else if (_fundFilter === 'down') rows = rows.filter(x => (+x.chg || 0) < 0);
+  else if (_fundFilter === 'in') rows = rows.filter(x => (+x.mainIn || 0) > 0);
+  else if (_fundFilter === 'out') rows = rows.filter(x => (+x.mainIn || 0) < 0);
+  else if (_fundFilter === 'zt') rows = rows.filter(x => (+x.ztCount || 0) > 0);
+  return rows;
+}
+function fundSortedRows(rows) {
+  const key = _fundSort === 'active' ? '_active' : _fundSort;
+  return rows.slice().sort((a, b) => {
+    const av = +a[key] || 0, bv = +b[key] || 0;
+    if (bv !== av) return bv - av;
+    return (+b.amount || 0) - (+a.amount || 0);
+  });
+}
+function fundActiveCell(score) {
+  const pct = Math.max(0, Math.min(100, Math.round((+score || 0) * 100)));
+  return `<div class="fund-active"><span class="bar"><i style="width:${pct}%"></i></span><span>${(+score || 0).toFixed(2)}</span></div>`;
+}
+function fundPackBubbles(rows, width, height, xMax, yMax) {
+  const pad = 12;
+  const innerW = Math.max(220, width - pad * 2);
+  const innerH = Math.max(220, height - pad * 2);
+  const centerX = pad + innerW / 2;
+  const centerY = pad + innerH / 2;
+  const points = rows.map(x => {
+    const flow = +x.flow || 0, chg = +x.chgv || 0;
+    return {
+      x: pad + ((flow + xMax) / (2 * xMax)) * innerW,
+      y: pad + ((yMax - chg) / (2 * yMax)) * innerH,
+      r: Math.max(9, (+x.symbolSize || 28) / 2),
+      flow,
+      chg,
+    };
+  });
+  const clampPoint = p => {
+    p.x = Math.max(pad + p.r, Math.min(width - pad - p.r, p.x));
+    p.y = Math.max(pad + p.r, Math.min(height - pad - p.r, p.y));
+    if (p.flow >= 0) p.x = Math.max(p.x, centerX + p.r + 3);
+    else p.x = Math.min(p.x, centerX - p.r - 3);
+    if (p.chg >= 0) p.y = Math.min(p.y, centerY - p.r - 3);
+    else p.y = Math.max(p.y, centerY + p.r + 3);
+    p.x = Math.max(pad + p.r, Math.min(width - pad - p.r, p.x));
+    p.y = Math.max(pad + p.r, Math.min(height - pad - p.r, p.y));
+  };
+  for (let iter = 0; iter < 80; iter++) {
+    for (let i = 0; i < points.length; i++) {
+      for (let j = i + 1; j < points.length; j++) {
+        const a = points[i], b = points[j];
+        let dx = b.x - a.x, dy = b.y - a.y;
+        let dist = Math.hypot(dx, dy);
+        const min = a.r + b.r + 5;
+        if (dist < min) {
+          if (dist < 0.01) { dx = 1; dy = 0; dist = 1; }
+          const push = (min - dist) * 0.55;
+          const nx = dx / dist, ny = dy / dist;
+          a.x -= nx * push; a.y -= ny * push;
+          b.x += nx * push; b.y += ny * push;
+        }
+      }
+    }
+    points.forEach(clampPoint);
+  }
+  return rows.map((x, i) => {
+    const p = points[i];
+    return {
+      ...x,
+      plotFlow: +(((p.x - pad) / innerW * 2 - 1) * xMax).toFixed(2),
+      plotChg: +((1 - (p.y - pad) / innerH * 2) * yMax).toFixed(2),
+    };
+  });
+}
+function fundTableHeadHTML() {
+  if (_fundKind === 'stock') return `<tr>
+    <th style="width:26%">名称 / 代码</th><th>最新</th><th>涨幅</th><th>主力净流入</th><th>成交额</th><th>换手</th><th>活跃度</th>
+  </tr>`;
+  return `<tr>
+    <th style="width:31%">名称 / 代码</th><th style="width:11%">涨幅</th><th style="width:15%">成交额</th><th style="width:12%">${_fundKind === 'industry' ? '涨停家数' : '上涨家数'}</th><th style="width:16%">主力净流入</th><th style="width:15%">活跃度</th>
+  </tr>`;
+}
+
+function renderFundDashboard() {
+  if (!$('#fundChart')) return;
+  const all = _fundRows;
+  const activity = fundActivityMap(all);
+  all.forEach(x => { x._active = activity.get(fundRowKey(x)) || 0; });
+  const visible = fundSortedRows(fundFilteredRows());
+  const kindLabel = _fundKind === 'stock' ? '个股' : _fundKind === 'industry' ? '二级行业' : '概念板块';
+  const today = guessTradeDate();
+  const pos = all.filter(x => (+x.mainIn || 0) > 0).reduce((a, x) => a + (+x.mainIn || 0), 0);
+  const neg = all.filter(x => (+x.mainIn || 0) < 0).reduce((a, x) => a + (+x.mainIn || 0), 0);
+  const leader = all.slice().sort((a, b) => (+b.mainIn || 0) - (+a.mainIn || 0))[0];
+
+  $('#fundMapTitle').textContent = `${kindLabel}资金分布`;
+  $('#fundDate').textContent = today;
+  $('#fundTime').textContent = `${kindLabel} · 样本 ${all.length} · ${_fundUpdated}`;
+  $('#fundPos').textContent = fmtAmt(pos);
+  $('#fundNeg').textContent = fmtAmt(neg);
+  $('#fundLeader').textContent = leader ? leader.name : '--';
+  $('#fundFootMeta').textContent = `${kindLabel} ${all.length} 个 · 气泡=成交额 · 显示主力净额前45`;
+  $('#fundRankSub').textContent = `${visible.length} / ${all.length} 个`;
+  $('#fundUpdateTime').textContent = _fundUpdated;
+  $('#fundTable thead').innerHTML = fundTableHeadHTML();
+
+  if (!visible.length) {
+    $('#fundEmpty').style.display = 'flex';
+    $('#fundTable tbody').innerHTML = `<tr><td colspan="${_fundKind === 'stock' ? 7 : 6}" class="dim" style="text-align:center">当前筛选条件下暂无数据</td></tr>`;
+    setChart('fundChart', baseOption({ xAxis: { show: false }, yAxis: { show: false }, series: [] }));
+    return;
+  }
+  $('#fundEmpty').style.display = 'none';
+
+  const rows = visible.map(x => {
+    const isStock = _fundKind === 'stock';
+    const action = isStock
+      ? `openStock({code:'${esc(x.code)}',name:'${esc(x.name)}',secid:'${esc(x.secid)}'})`
+      : `viewHeatmap({board:'${esc(x.code)}',name:'${esc(x.name)}'})`;
+    if (isStock) return `<tr onclick="${action}">
+      <td><div class="fund-name"><b>${esc(x.name)}</b><span>${esc(x.code || '--')}</span></div></td>
+      <td class="num ${cls(x.chg)}">${fmt(x.price)}</td>
+      <td class="num ${cls(x.chg)}">${fmtPct(x.chg)}</td>
+      <td class="num ${cls(x.mainIn)}">${x.mainIn == null ? '--' : fmtAmt(x.mainIn)}</td>
+      <td class="num">${fmtAmt(x.amount)}</td>
+      <td class="num">${x.turnover == null ? '--' : fmt(x.turnover) + '%'}</td>
+      <td class="num">${fundActiveCell(x._active)}</td>
+    </tr>`;
+    return `<tr onclick="${action}">
+      <td><div class="fund-name"><b>${esc(x.name)}</b><span>${esc(x.code || '--')}</span></div></td>
+      <td class="num ${cls(x.chg)}">${fmtPct(x.chg)}</td>
+      <td class="num">${fmtAmt(x.amount)}</td>
+      <td class="num ${(+(_fundKind === 'industry' ? x.ztCount : x.upCount) || 0) > 0 ? 'up' : 'dim'}">${(_fundKind === 'industry' ? x.ztCount : x.upCount) == null ? '--' : (_fundKind === 'industry' ? x.ztCount : x.upCount)}</td>
+      <td class="num ${cls(x.mainIn)}">${x.mainIn == null ? '--' : fmtAmt(x.mainIn)}</td>
+      <td class="num">${fundActiveCell(x._active)}</td>
+    </tr>`;
+  }).join('');
+  $('#fundTable tbody').innerHTML = rows;
+
+  const chartRows = visible.filter(x => x.mainIn != null && x.chg != null && (+x.amount || 0) > 0)
+    .slice().sort((a, b) => Math.abs(+b.mainIn || 0) - Math.abs(+a.mainIn || 0)).slice(0, 45)
+    .map(x => ({ ...x, flow: +(+x.mainIn / 1e8).toFixed(2), chgv: +(+x.chg).toFixed(2) }))
+    .sort((a, b) => (+a.amount || 0) - (+b.amount || 0));
+  const maxAmount = Math.max(...chartRows.map(x => +x.amount || 0), 1);
+  chartRows.forEach(x => { x.symbolSize = 28 + 58 * Math.sqrt((+x.amount || 0) / maxAmount); });
+  const maxFlow = Math.max(...chartRows.map(x => Math.abs(x.flow)), 1);
+  const maxChg = Math.max(...chartRows.map(x => Math.abs(x.chgv)), 1);
+  const xMax = Math.max(10, Math.ceil(maxFlow / 10) * 10);
+  const yMax = Math.max(2, Math.ceil(maxChg / 2) * 2);
+  const chartW = $('#fundChart')?.clientWidth || 900;
+  const chartH = $('#fundChart')?.clientHeight || 600;
+  const packedRows = fundPackBubbles(chartRows, chartW, chartH, xMax, yMax);
+  const bubbleData = packedRows.map(x => {
+    const size = x.symbolSize;
+    const flowText = fmtAmt(x.mainIn);
+    return {
+      name: x.name,
+      fullName: x.name,
+      code: x.code,
+      secid: x.secid,
+      price: x.price,
+      mainIn: x.mainIn,
+      amount: x.amount,
+      flow: x.flow,
+      chgv: x.chgv,
+      upCount: x.upCount,
+      downCount: x.downCount,
+      ztCount: x.ztCount,
+      turnover: x.turnover,
+      industry: x.industry,
+      active: x._active,
+      value: [x.plotFlow, x.plotChg, +((+x.amount || 0) / 1e8).toFixed(2)],
+      symbolSize: size,
+      itemStyle: {
+        color: x.chgv >= 0 ? '#ef4d4d' : '#17b579',
+        opacity: 0.9,
+        borderColor: x.chgv >= 0 ? 'rgba(255,138,122,.55)' : 'rgba(75,211,163,.5)',
+        borderWidth: 1,
+      },
+      label: {
+        show: true,
+        formatter: `${fundShortName(x.name, 6)}\n${flowText}`,
+        color: '#fff',
+        fontSize: 9.4,
+        lineHeight: 12.5,
+        textBorderColor: 'rgba(0,0,0,.35)',
+        textBorderWidth: 1,
+      },
+    };
+  });
+
+  const chart = setChart('fundChart', baseOption({
+    backgroundColor: 'transparent',
+    animation: false,
+    grid: { left: 0, right: 0, top: 0, bottom: 0, containLabel: false },
+    xAxis: {
+      type: 'value', min: -xMax, max: xMax, splitNumber: 4,
+      axisLine: { show: false }, axisTick: { show: false },
+      axisLabel: { show: false },
+      splitLine: { lineStyle: { color: '#16202e' } },
+      axisPointer: { lineStyle: { color: '#314056' } },
+    },
+    yAxis: {
+      type: 'value', min: -yMax, max: yMax, splitNumber: 4,
+      axisLine: { show: false }, axisTick: { show: false },
+      axisLabel: { show: false },
+      splitLine: { lineStyle: { color: '#16202e' } },
+      axisPointer: { lineStyle: { color: '#314056' } },
+    },
+    tooltip: {
+      trigger: 'item',
+      backgroundColor: 'rgba(10,15,23,.97)',
+      borderColor: '#2b374a',
+      textStyle: { color: '#dfe6f2', fontSize: 11 },
+      extraCssText: 'border-radius:8px;box-shadow:0 12px 30px rgba(0,0,0,.45)',
+      formatter: p => {
+        const d = p.data;
+        const detail = _fundKind === 'stock'
+          ? `最新 ${fmt(d.price)}<br>成交额 ${fmtAmt(d.amount)}<br>换手 ${d.turnover == null ? '--' : fmt(d.turnover) + '%'}`
+          : _fundKind === 'industry'
+            ? `涨停 ${d.ztCount == null ? '--' : d.ztCount} 家 · 上涨 ${d.upCount == null ? '--' : d.upCount} / 下跌 ${d.downCount == null ? '--' : d.downCount}<br>成交额 ${fmtAmt(d.amount)}`
+            : `上涨 ${d.upCount == null ? '--' : d.upCount} / 下跌 ${d.downCount == null ? '--' : d.downCount}<br>成交额 ${fmtAmt(d.amount)}`;
+        return `<b>${esc(d.fullName)}</b> <span style="color:#6f7b8e">${esc(d.code || '')}</span><br>
+          涨幅 <b style="color:${d.chgv >= 0 ? '#ff8a7a' : '#4bd3a3'}">${fmtPct(d.chgv)}</b><br>
+          主力净流入 <b style="color:${d.flow >= 0 ? '#ff8a7a' : '#4bd3a3'}">${fmtAmt(d.mainIn)}</b><br>
+          ${detail}<br>主力活跃度 ${(+d.active || 0).toFixed(2)}`;
+      },
+    },
+    series: [{
+      type: 'scatter',
+      data: bubbleData,
+      labelLayout: { hideOverlap: true },
+      emphasis: { scale: 1.08, itemStyle: { borderColor: '#fff', borderWidth: 1 }, label: { fontWeight: 'bold' } },
+      markLine: {
+        silent: true, symbol: 'none',
+        lineStyle: { color: '#2a374a', type: 'dashed', width: 1 },
+        data: [{ xAxis: 0 }, { yAxis: 0 }],
+      },
+      z: 10,
+    }],
+    graphic: [
+      { type: 'text', left: 16, top: 12, z: 40, style: { text: '流出 · 上涨', fill: '#ff8a7a', fontSize: 10.5, fontFamily: 'Microsoft YaHei' } },
+      { type: 'text', right: 16, top: 12, z: 40, style: { text: '流入 · 上涨', fill: '#ff8a7a', fontSize: 10.5, fontFamily: 'Microsoft YaHei' } },
+      { type: 'text', left: 16, bottom: 14, z: 40, style: { text: '流出 · 下跌', fill: '#4bd3a3', fontSize: 10.5, fontFamily: 'Microsoft YaHei' } },
+      { type: 'text', right: 16, bottom: 14, z: 40, style: { text: '流入 · 下跌', fill: '#4bd3a3', fontSize: 10.5, fontFamily: 'Microsoft YaHei' } },
+    ],
+  }));
+  if (chart) {
+    chart.off('click');
+    chart.on('click', p => {
+      const d = p.data;
+      if (!d) return;
+      if (_fundKind === 'stock') openStock({ code: d.code, name: d.fullName, secid: d.secid });
+      else viewHeatmap({ board: d.code, name: d.fullName });
+    });
+  }
+}
 
 async function viewFund(kind) {
   if (typeof kind !== 'string') kind = null;
   const token = SZJ.token;
-  _fundKind = kind || _fundKind || 'stock';
+  _fundKind = kind || _fundKind || 'industry';
+  _fundRows = [];
   viewRoot.innerHTML = `
-    <div class="view-title"><h2>资金监控</h2><p>主力净流入 = 超大单 + 大单 · 数据源东方财富</p></div>
-    <div class="toolbar">
+    <div class="view-title"><h2>资金监控</h2><p>主力净流入 = 超大单 + 大单 · 行业口径为二级行业 · 气泡面积 = 成交额 · 数据源东方财富 / 腾讯</p></div>
+    <div class="toolbar fund-toolbar">
       <div class="seg" id="fundSeg">
         <button data-k="stock" class="${_fundKind === 'stock' ? 'active' : ''}">个股</button>
         <button data-k="industry" class="${_fundKind === 'industry' ? 'active' : ''}">行业</button>
         <button data-k="concept" class="${_fundKind === 'concept' ? 'active' : ''}">概念</button>
       </div>
-      <span class="spacer"></span><span class="result-meta" id="fundTime"></span>
+      <span class="spacer"></span>
+      <span class="fund-date"><i>日期</i><b id="fundDate">--</b></span>
+      <label class="fund-ctl">排序
+        <select id="fundSort">
+          <option value="mainIn"${_fundSort === 'mainIn' ? ' selected' : ''}>主力净流入额</option>
+          <option value="chg"${_fundSort === 'chg' ? ' selected' : ''}>原始涨幅</option>
+          <option value="amount"${_fundSort === 'amount' ? ' selected' : ''}>成交额</option>
+          <option value="active"${_fundSort === 'active' ? ' selected' : ''}>主力活跃度</option>
+        </select>
+      </label>
+      <label class="fund-ctl">筛选
+        <select id="fundFilter">
+          <option value="all"${_fundFilter === 'all' ? ' selected' : ''}>全部</option>
+          <option value="up"${_fundFilter === 'up' ? ' selected' : ''}>上涨</option>
+          <option value="down"${_fundFilter === 'down' ? ' selected' : ''}>下跌</option>
+          <option value="in"${_fundFilter === 'in' ? ' selected' : ''}>净流入</option>
+          <option value="out"${_fundFilter === 'out' ? ' selected' : ''}>净流出</option>
+          <option value="zt"${_fundFilter === 'zt' ? ' selected' : ''}>有涨停</option>
+        </select>
+      </label>
+      <button class="btn small" id="fundRefresh">刷新</button>
+      <span class="result-meta" id="fundTime"></span>
     </div>
-    <div class="panel" style="margin-bottom:12px">
-      <div class="fund-sum" id="fundSum"><span>加载中…</span></div>
-      <div id="fundChart" style="height:340px"></div>
-    </div>
-    <div class="panel">
-      <div class="panel-head"><h3>净流入排行</h3><span class="sub">Top50 · 按主力净额</span><span class="spacer"></span><button class="link" onclick="viewFund()">刷新</button></div>
-      <div class="panel-body no-pad"><table class="grid" id="fundTable"><thead><tr><th style="width:26%">名称</th><th>最新</th><th>涨跌幅</th><th>主力净额</th><th>主力占比</th><th>成交额</th><th>换手</th><th>所属行业</th></tr></thead><tbody><tr><td colspan="8" class="dim" style="text-align:center">加载中…</td></tr></tbody></table></div>
+    <div class="fund-dashboard">
+      <section class="panel fund-map-panel">
+        <div class="fund-map-head">
+          <h3 id="fundMapTitle">板块资金分布</h3>
+          <span class="hint">横轴 主力净流入 · 纵轴 涨幅 · 气泡 成交额</span>
+          <div class="fund-map-legend"><span><i class="up"></i>上涨</span><span><i class="down"></i>下跌</span></div>
+        </div>
+        <div class="fund-chart-wrap">
+          <div id="fundChart"></div>
+          <div class="fund-loading" id="fundLoading">正在拉取资金数据…</div>
+          <div class="fund-empty" id="fundEmpty" style="display:none;position:absolute;inset:0;z-index:3">当前筛选条件下暂无数据</div>
+        </div>
+        <div class="fund-map-foot">
+          <span>净流入 <b class="up" id="fundPos">--</b></span>
+          <span>净流出 <b class="down" id="fundNeg">--</b></span>
+          <span>净额榜首 <b id="fundLeader">--</b></span>
+          <span class="spacer"></span>
+          <span id="fundFootMeta">--</span>
+        </div>
+      </section>
+      <section class="panel fund-rank-panel">
+        <div class="panel-head"><h3>资金流向排行</h3><span class="sub" id="fundRankSub">--</span><span class="spacer"></span><span class="result-meta" id="fundUpdateTime"></span></div>
+        <div class="fund-table-wrap"><table class="grid" id="fundTable"><thead></thead><tbody><tr><td colspan="7" class="dim" style="text-align:center">加载中…</td></tr></tbody></table></div>
+      </section>
     </div>`;
-  $$('#fundSeg button').forEach(b => b.onclick = () => viewFund(b.dataset.k));
+  $('#fundSort').onchange = e => { _fundSort = e.target.value; renderFundDashboard(); };
+  $('#fundFilter').onchange = e => { _fundFilter = e.target.value; renderFundDashboard(); };
+  $('#fundRefresh').onclick = () => viewFund(_fundKind);
+  $$('#fundSeg button').forEach(b => b.onclick = () => { _fundFilter = 'all'; viewFund(b.dataset.k); });
   try {
-    let rows;
-    if (_fundKind === 'stock') rows = (await API.quotes(A_FS, { fid: 'f62', pz: 50, po: 1, fields: QUOTE_FIELDS })).list;
-    else rows = await API.sectors(_fundKind, 50, 'f62');
-    if (token !== SZJ.token) return;
-    const pos = rows.filter(x => (x.mainIn || 0) > 0).reduce((a, x) => a + x.mainIn, 0);
-    const neg = rows.filter(x => (x.mainIn || 0) < 0).reduce((a, x) => a + x.mainIn, 0);
-    const topIn = rows.filter(x => (x.mainIn || 0) > 0).slice(0, 10);
-    const topOut = rows.filter(x => (x.mainIn || 0) < 0).slice(-10).reverse();
-    $('#fundSum').innerHTML = `<span>样本净流入合计 <b class="up">${fmtAmt(pos)}</b></span><span>样本净流出合计 <b class="down">${fmtAmt(neg)}</b></span><span>净额榜首 <b>${esc(rows[0]?.name || '--')}</b></span><span>更新 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}</span>`;
-
-    const bars = [...topIn, ...topOut].reverse();
-    setChart('fundChart', baseOption({
-      tooltip: { trigger: 'axis', backgroundColor: 'rgba(14,20,30,.95)', borderColor: '#2b374a', textStyle: { color: '#dfe6f2', fontSize: 11 }, formatter: p => `${p[0].name}<br>主力净额 ${fmtAmt(p[0].value * 1e8)}` },
-      grid: { left: 10, right: 16, top: 12, bottom: 12, containLabel: true },
-      xAxis: { type: 'value', axisLabel: { color: '#7f8b9f', fontSize: 10, formatter: v => v + '亿' }, splitLine: { lineStyle: { color: '#18202d' } }, axisLine: { show: false } },
-      yAxis: { type: 'category', data: bars.map(x => x.name), axisLabel: { color: '#aab4c5', fontSize: 10 }, axisLine: { lineStyle: { color: '#263043' } }, splitLine: { show: false } },
-      series: [{ type: 'bar', data: bars.map(x => ({ value: +(((x.mainIn || 0) / 1e8).toFixed(2)), itemStyle: { color: (x.mainIn || 0) >= 0 ? '#ef4d4d' : '#17b579', borderRadius: 2 } })), barMaxWidth: 12 }],
-    }));
-
-    $('#fundTime').textContent = (_fundKind === 'stock' ? '全市场个股' : _fundKind === 'industry' ? '行业板块' : '概念板块') + ' · ' + guessTradeDate();
-    $('#fundTable tbody').innerHTML = rows.map(s => `
-      <tr onclick="${_fundKind === 'stock' ? `openStock({code:'${esc(s.code)}',name:'${esc(s.name)}',secid:'${esc(s.secid)}'})` : `viewHeatmap({board:'${esc(s.code)}',name:'${esc(s.name)}'})`}" style="cursor:pointer">
-        <td><div class="name"><span>${esc(s.name)}</span>${_fundKind === 'stock' ? `<span class="code">${esc(s.code)}</span>` : ''}</div></td>
-        <td class="num ${cls(s.chg)}">${_fundKind === 'stock' ? fmt(s.price) : '--'}</td>
-        <td class="num ${cls(s.chg)}">${fmtPct(s.chg)}</td>
-        <td class="num ${cls(s.mainIn)}">${s.mainIn == null ? '--' : fmtAmt(s.mainIn)}</td>
-        <td class="num ${cls(s.mainPct)}">${s.mainPct == null ? '--' : fmt(s.mainPct) + '%'}</td>
-        <td class="num">${fmtAmt(s.amount)}</td>
-        <td class="num">${_fundKind === 'stock' ? fmt(s.turnover) + '%' : (s.upCount == null ? '--' : s.upCount + '涨')}</td>
-        <td class="dim">${_fundKind === 'stock' ? esc(s.industry || '--') : esc(s.leadStock || '--')}</td>
-      </tr>`).join('');
-  } catch (e) {
-    if (token === SZJ.token) {
-      if (_fundKind === 'stock') {
-        toast('个股资金流接口限流，已切到行业资金', 'warn');
-        return viewFund('industry');
-      }
-      toast('资金数据加载失败：' + e.message, 'err');
+    let rows, zt = null;
+    if (_fundKind === 'stock') {
+      rows = (await API.quotes(A_FS, { fid: 'f62', pz: 50, po: 1, fields: QUOTE_FIELDS })).list;
+    } else {
+      const sectorKind = _fundKind === 'industry' ? 'industry2' : _fundKind;
+      const ztPromise = _fundKind === 'industry' ? API.ztPool(guessTradeDate()).catch(() => null) : Promise.resolve(null);
+      [rows, zt] = await Promise.all([API.sectors(sectorKind, _fundKind === 'industry' ? 100 : 50, 'f62'), ztPromise]);
     }
+    if (token !== SZJ.token) return;
+    _fundRows = (rows || []).filter(x => x && x.name);
+    if (_fundKind === 'industry') {
+      if (zt) {
+        const ztMap = fundZtCountMap(zt.list, _fundRows.map(x => x.name));
+        _fundRows.forEach(x => { x.ztCount = ztMap.get(x.name) || 0; });
+      } else {
+        _fundRows.forEach(x => { x.ztCount = null; });
+      }
+    }
+    _fundUpdated = '更新 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    $('#fundLoading').style.display = 'none';
+    renderFundDashboard();
+  } catch (e) {
+    if (token !== SZJ.token) return;
+    if (_fundKind === 'stock') {
+      toast('个股资金流接口限流，已切到行业资金', 'warn');
+      return viewFund('industry');
+    }
+    $('#fundLoading').textContent = '资金数据加载失败：' + e.message;
+    toast('资金数据加载失败：' + e.message, 'err');
   }
 }
 

@@ -17,12 +17,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', '山楂卷终端'),
             StringStruct('FileDescription', '山楂卷 · A股复盘终端'),
-            StringStruct('FileVersion', '1.4.6.0'),
+            StringStruct('FileVersion', '1.4.7.0'),
             StringStruct('InternalName', 'ShanZhaJuanTerminal'),
             StringStruct('LegalCopyright', '本地个人使用'),
             StringStruct('OriginalFilename', '山楂卷终端.exe'),
             StringStruct('ProductName', '山楂卷终端'),
-            StringStruct('ProductVersion', '1.4.6.0')
+            StringStruct('ProductVersion', '1.4.7.0')
           ]
         )
       ]
