@@ -423,6 +423,20 @@ a{color:var(--blue);text-decoration:none}
 .kline-toolbar .btn.small{height:23px;padding:0 7px;font-size:10.5px}
 .kline-toolbar .btn.small.active{border-color:rgba(240,180,41,.65);color:#f0b429;background:rgba(240,180,41,.08)}
 .kline-toolbar button:disabled{opacity:.32;cursor:default}
+.kline-draw-tools{display:none;align-items:center;gap:5px;flex-wrap:wrap}
+.kline-panel.draw-mode .kline-draw-tools{display:flex}
+.kline-panel.draw-mode .kline-toolbar .kline-ind-tag{display:none}
+.kline-panel.draw-mode .kline-toolbar .spacer{display:none}
+.kline-panel.draw-mode .kline-status{flex:0 0 100%;max-width:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kline-draw-tools select{height:23px;padding:0 4px;border:1px solid #243044;border-radius:5px;background:#121a26;color:#aab4c5;font:10.5px "Microsoft YaHei",sans-serif;outline:none;cursor:pointer}
+.kline-draw-tools select:hover{border-color:#3a4b67}
+.kline-tool-select{width:86px}
+.kline-line-style{width:52px}
+.kline-line-width{width:48px}
+.kline-color-swatches{display:flex;align-items:center;gap:3px;padding:0 2px}
+.kline-color{width:14px;height:14px;padding:0;border:2px solid transparent;border-radius:50%;background:var(--sw);box-shadow:0 0 0 1px #2b3950;cursor:pointer}
+.kline-color:hover{transform:scale(1.12)}
+.kline-color.active{border-color:#e8f0ff;box-shadow:0 0 0 1px #f0b429,0 0 5px rgba(240,180,41,.55)}
 .kline-ind-tag{font-size:9.5px;line-height:18px;height:19px;padding:0 6px;border:1px solid #223148;border-radius:4px;background:#101823;color:#7f8b9f;white-space:nowrap}
 .kline-readout{display:flex;align-items:center;gap:10px;min-height:36px;padding:4px 10px;border-bottom:1px solid #18202d;background:#0b111a;font:10.5px/1.5 Consolas,"Microsoft YaHei",monospace;color:#aab5c7;white-space:nowrap;overflow:hidden}
 .kline-readout .kl-date{color:#eef3fb;font-weight:600;letter-spacing:.2px}

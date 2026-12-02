@@ -1036,14 +1036,80 @@ function klinePeriodLabel(period) {
     trend: '分时', '5d': '5日', '60m': '60分', '30m': '30分', '15m': '15分', '5m': '5分', '1m': '1分',
   }[period] || 'K线';
 }
+const KLINE_DRAW_COLORS = [
+  ['#f0b429', '黄'], ['#ef4d4d', '红'], ['#4c8dff', '蓝'],
+  ['#17b579', '绿'], ['#a78bfa', '紫'], ['#e5e7eb', '白'],
+];
+function klineDrawToolsHTML(chartId) {
+  const cid = esc(chartId);
+  return `<div class="kline-draw-tools" aria-label="划线工具">
+    <select class="kline-tool-select" title="线条类型" onchange="setKlineDrawOption('${cid}','tool',this.value)">
+      <option value="trend">╱ 趋势线</option>
+      <option value="hline">— 水平线</option>
+      <option value="vline">│ 垂直线</option>
+      <option value="ray">↗ 射线</option>
+    </select>
+    <div class="kline-color-swatches" role="group" aria-label="线条颜色">
+      ${KLINE_DRAW_COLORS.map(([c, n]) => `<button type="button" class="kline-color active" data-color="${c}" title="${n}色" style="--sw:${c}" onclick="setKlineDrawOption('${cid}','color','${c}')"></button>`).join('')}
+    </div>
+    <select class="kline-line-style" title="线型" onchange="setKlineDrawOption('${cid}','style',this.value)">
+      <option value="solid">实线</option>
+      <option value="dashed">虚线</option>
+      <option value="dotted">点线</option>
+    </select>
+    <select class="kline-line-width" title="线宽" onchange="setKlineDrawOption('${cid}','width',this.value)">
+      <option value="1">细</option>
+      <option value="1.5" selected>中</option>
+      <option value="2">粗</option>
+      <option value="3">特粗</option>
+    </select>
+  </div>`;
+}
 function klineDrawStore() {
   const raw = Store.get('drawings', {});
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
 }
 function klineDrawKey(secid, period) { return `${secid || ''}:${period || 'day'}`; }
+function klineLineType(line) {
+  return ['trend', 'hline', 'vline', 'ray'].includes(line?.type) ? line.type : 'trend';
+}
+function klineYExtent(ctx) {
+  const values = (ctx.rows || []).flatMap(r => [Number(r.low), Number(r.high), Number(r.close)]).filter(Number.isFinite);
+  if (!values.length) return [0, 1];
+  const lo = Math.min(...values), hi = Math.max(...values);
+  const pad = (hi - lo) * 0.04 || Math.max(0.01, Math.abs(hi) * 0.01);
+  return [lo - pad, hi + pad];
+}
+function klineLineData(ctx, line) {
+  const rows = ctx.rows || [];
+  if (!rows.length) return [];
+  const first = rows[0].date, last = rows[rows.length - 1].date;
+  const type = klineLineType(line);
+  if (type === 'hline') return [[first, +line.y1], [last, +line.y1]];
+  if (type === 'vline') {
+    const [lo, hi] = klineYExtent(ctx);
+    return [[line.x1, lo], [line.x1, hi]];
+  }
+  if (type === 'ray') {
+    const i1 = rows.findIndex(r => String(r.date) === String(line.x1));
+    const i2 = rows.findIndex(r => String(r.date) === String(line.x2));
+    if (i1 < 0 || i2 < 0 || i2 === i1) return [];
+    const target = i2 > i1 ? rows.length - 1 : 0;
+    const k = (target - i1) / (i2 - i1);
+    const y = +line.y1 + (+line.y2 - +line.y1) * k;
+    return [[line.x1, +line.y1], [rows[target].date, +y.toFixed(3)]];
+  }
+  return [[line.x1, +line.y1], [line.x2, +line.y2]];
+}
 function klineSavedLines(secid, period) {
   const lines = klineDrawStore()[klineDrawKey(secid, period)];
-  return Array.isArray(lines) ? lines.filter(l => l && l.x1 && l.x2 && Number.isFinite(+l.y1) && Number.isFinite(+l.y2)) : [];
+  return Array.isArray(lines) ? lines.filter(l => {
+    if (!l) return false;
+    const type = klineLineType(l);
+    if (type === 'hline') return Number.isFinite(+l.y1);
+    if (type === 'vline') return !!l.x1;
+    return !!l.x1 && !!l.x2 && Number.isFinite(+l.y1) && Number.isFinite(+l.y2);
+  }) : [];
 }
 function saveKlineLines(secid, period, lines) {
   const store = klineDrawStore();
@@ -1051,23 +1117,90 @@ function saveKlineLines(secid, period, lines) {
   if (!lines.length) delete store[key]; else store[key] = lines;
   Store.set('drawings', store);
 }
-function klineDrawingSeries(secid, period, rows) {
-  const dates = new Set((rows || []).map(r => r.date));
-  return klineSavedLines(secid, period)
-    .filter(l => dates.has(l.x1) && dates.has(l.x2))
-    .map(l => ({
-      name: 'drawing',
+function klineDrawingSeries(ctx) {
+  return klineSavedLines(ctx.secid, ctx.period).map((l, i) => ({
+    id: 'kline-draw-' + (l.id || i),
+    name: 'drawing',
+    type: 'line',
+    data: klineLineData(ctx, l),
+    symbol: 'none',
+    silent: true,
+    animation: false,
+    clip: true,
+    z: 12,
+    lineStyle: {
+      color: l.color || '#f0b429',
+      width: Number.isFinite(+l.width) ? +l.width : 1.5,
+      type: ['solid', 'dashed', 'dotted'].includes(l.style) ? l.style : 'solid',
+      opacity: .95,
+    },
+    emphasis: { disabled: true },
+    tooltip: { show: false },
+  }));
+}
+function klinePreviewStyle(ctx) {
+  return {
+    color: ctx.drawColor,
+    width: ctx.drawWidth,
+    type: ctx.drawStyle,
+    opacity: .88,
+  };
+}
+function klinePreviewData(ctx, point) {
+  if (!ctx.drawMode || !point) return [];
+  const tool = ctx.tool || 'trend';
+  if (tool === 'hline') {
+    const rows = ctx.rows || [];
+    if (!rows.length) return [];
+    return [[rows[0].date, +point.y], [rows[rows.length - 1].date, +point.y]];
+  }
+  if (tool === 'vline') {
+    const [lo, hi] = klineYExtent(ctx);
+    return [[point.x, lo], [point.x, hi]];
+  }
+  if (!ctx.start) return [];
+  if (tool === 'ray') {
+    return klineLineData(ctx, { type: 'ray', x1: ctx.start.x, y1: ctx.start.y, x2: point.x, y2: point.y });
+  }
+  return [[ctx.start.x, +ctx.start.y], [point.x, +point.y]];
+}
+function showKlinePreview(ctx, point) {
+  if (!ctx?.chart) return;
+  const data = klinePreviewData(ctx, point);
+  ctx.chart.setOption({
+    series: [{
+      id: 'kline-preview',
+      name: 'draw-preview',
       type: 'line',
-      data: [[l.x1, +l.y1], [l.x2, +l.y2]],
-      symbol: 'none',
+      data,
+      symbol: data.length ? 'circle' : 'none',
+      symbolSize: 4,
+      showSymbol: !!data.length,
       silent: true,
       animation: false,
       clip: true,
-      z: 12,
-      lineStyle: { color: '#f0b429', width: 1.5, opacity: .95 },
+      z: 20,
+      lineStyle: klinePreviewStyle(ctx),
+      itemStyle: { color: ctx.drawColor },
       emphasis: { disabled: true },
       tooltip: { show: false },
-    }));
+    }],
+  }, { lazyUpdate: true });
+}
+function clearKlinePreview(ctx) {
+  if (!ctx?.chart) return;
+  try {
+    ctx.chart.setOption({ series: [{ id: 'kline-preview', data: [] }] }, { lazyUpdate: true });
+  } catch (e) { }
+}
+function klineDrawHint(ctx) {
+  const tool = ctx.tool || 'trend';
+  return {
+    trend: '趋势线：点起点 → 移动预览 → 点终点',
+    hline: '水平线：移动预览，点击放置',
+    vline: '垂直线：移动预览，点击放置',
+    ray: '射线：点起点 → 移动预览 → 点终点',
+  }[tool] || '点两个位置画线';
 }
 function klinePointFromEvent(ctx, ev) {
   if (!ctx?.chart || !ctx.rows?.length) return null;
@@ -1081,8 +1214,8 @@ function klinePointFromEvent(ctx, ev) {
   return { x: ctx.rows[idx].date, y: +price.toFixed(3) };
 }
 function applyKlineDrawings(ctx) {
-  if (!ctx?.baseSeries?.length) return;
-  const series = ctx.baseSeries.concat(klineDrawingSeries(ctx.secid, ctx.period, ctx.rows));
+  if (!ctx?.baseSeries) return;
+  const series = ctx.baseSeries.concat(klineDrawingSeries(ctx));
   ctx.chart.setOption({ series }, { replaceMerge: ['series'] });
 }
 function setKlineStatus(ctx, text) {
@@ -1105,13 +1238,42 @@ function updateKlineToolbar(ctx) {
   }
   if (undoBtn) undoBtn.disabled = !canDraw || !ctx.lines.length;
   if (clearBtn) clearBtn.disabled = !canDraw || !ctx.lines.length;
+  panel.classList.toggle('draw-mode', !!ctx.drawMode);
+  const toolSel = panel.querySelector('.kline-tool-select');
+  if (toolSel) toolSel.value = ctx.tool || 'trend';
+  const styleSel = panel.querySelector('.kline-line-style');
+  if (styleSel) styleSel.value = ctx.drawStyle || 'solid';
+  const widthSel = panel.querySelector('.kline-line-width');
+  if (widthSel) widthSel.value = String(ctx.drawWidth || 1.5);
+  panel.querySelectorAll('.kline-color').forEach(btn => {
+    btn.classList.toggle('active', (btn.dataset.color || '').toLowerCase() === String(ctx.drawColor || '').toLowerCase());
+  });
   if (!ctx.drawMode) {
     setKlineStatus(ctx, canDraw
       ? `${klinePeriodLabel(ctx.period)} · ← / → 平移 · 滚轮缩放 · 可划线`
       : '分时 · 切到K线周期后可划线');
   }
 }
-function registerKlineChart(chartId, opts = {}) {
+function setKlineDrawOption(chartId, key, value) {
+  const ctx = _klineCtx.get(chartId);
+  if (!ctx) return;
+  if (key === 'tool' && ['trend', 'hline', 'vline', 'ray'].includes(value)) {
+    ctx.tool = value;
+    ctx.start = null;
+    clearKlinePreview(ctx);
+    setKlineStatus(ctx, klineDrawHint(ctx));
+  } else if (key === 'color') {
+    ctx.drawColor = value;
+    if (ctx.drawMode && (ctx.hover || ctx.start)) showKlinePreview(ctx, ctx.hover || ctx.start);
+  } else if (key === 'style' && ['solid', 'dashed', 'dotted'].includes(value)) {
+    ctx.drawStyle = value;
+    if (ctx.drawMode && (ctx.hover || ctx.start)) showKlinePreview(ctx, ctx.hover || ctx.start);
+  } else if (key === 'width') {
+    ctx.drawWidth = Number(value) || 1.5;
+    if (ctx.drawMode && (ctx.hover || ctx.start)) showKlinePreview(ctx, ctx.hover || ctx.start);
+  }
+  updateKlineToolbar(ctx);
+}function registerKlineChart(chartId, opts = {}) {
   const chart = getChart(chartId);
   if (!chart) return null;
   const old = chart.__szjKline;
@@ -1136,33 +1298,70 @@ function registerKlineChart(chartId, opts = {}) {
     panelId: opts.panelId || '',
     drawMode: false,
     start: null,
+    hover: null,
+    tool: 'trend',
+    drawColor: '#f0b429',
+    drawStyle: 'solid',
+    drawWidth: 1.5,
     lines: period === 'trend' ? [] : klineSavedLines(opts.secid || '', period),
   };
   ctx.handler = ev => {
     if (!ctx.drawMode || ctx.period === 'trend') return;
     const point = klinePointFromEvent(ctx, ev);
     if (!point) return;
+    const tool = ctx.tool || 'trend';
+    const makeLine = (extra) => ({
+      id: 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+      type: tool,
+      color: ctx.drawColor,
+      style: ctx.drawStyle,
+      width: ctx.drawWidth,
+      ...extra,
+    });
+    if (tool === 'hline') {
+      const rows = ctx.rows;
+      ctx.lines.push(makeLine({
+        x1: rows[0].date, x2: rows[rows.length - 1].date,
+        y1: point.y, y2: point.y,
+      }));
+      ctx.start = null;
+      saveKlineLines(ctx.secid, ctx.period, ctx.lines);
+      applyKlineDrawings(ctx);
+      updateKlineToolbar(ctx);
+      setKlineStatus(ctx, `已放置水平线 ${fmt(point.y, 2)} · 继续移动预览`);
+      return;
+    }
+    if (tool === 'vline') {
+      const [lo, hi] = klineYExtent(ctx);
+      ctx.lines.push(makeLine({
+        x1: point.x, x2: point.x, y1: lo, y2: hi,
+      }));
+      ctx.start = null;
+      saveKlineLines(ctx.secid, ctx.period, ctx.lines);
+      applyKlineDrawings(ctx);
+      updateKlineToolbar(ctx);
+      setKlineStatus(ctx, `已放置垂直线 ${point.x} · 继续移动预览`);
+      return;
+    }
     if (!ctx.start) {
       ctx.start = point;
-      setKlineStatus(ctx, `起点 ${point.x} · ${fmt(point.y, 2)}，再点终点`);
+      ctx.hover = point;
+      showKlinePreview(ctx, point);
+      setKlineStatus(ctx, `起点 ${point.x} · ${fmt(point.y, 2)} → 移动鼠标预览，点击落点`);
       return;
     }
     if (ctx.start.x === point.x && Math.abs(ctx.start.y - point.y) < 1e-6) {
       toast('起点和终点不能重合', 'err');
       return;
     }
-    ctx.lines.push({
-      id: 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
-      x1: ctx.start.x,
-      y1: ctx.start.y,
-      x2: point.x,
-      y2: point.y,
-    });
+    ctx.lines.push(makeLine({
+      x1: ctx.start.x, y1: ctx.start.y, x2: point.x, y2: point.y,
+    }));
     ctx.start = null;
     saveKlineLines(ctx.secid, ctx.period, ctx.lines);
     applyKlineDrawings(ctx);
     updateKlineToolbar(ctx);
-    setKlineStatus(ctx, `已保存 ${ctx.lines.length} 条划线 · 继续点两个位置可再画`);
+    setKlineStatus(ctx, `已保存 ${ctx.lines.length} 条划线 · ${klineDrawHint(ctx)}`);
   };
   ctx.pointerHandler = ev => {
     if (!ctx.rows.length) return;
@@ -1172,6 +1371,16 @@ function registerKlineChart(chartId, opts = {}) {
         updateKlineReadout(ctx, Math.round(+p[0]));
       }
     } catch (e) { }
+    if (!ctx.drawMode) return;
+    const point = klinePointFromEvent(ctx, ev);
+    if (!point) return;
+    ctx.hover = point;
+    const tool = ctx.tool || 'trend';
+    if (!ctx.start && (tool === 'trend' || tool === 'ray')) return;
+    showKlinePreview(ctx, point);
+    if (tool === 'hline') setKlineStatus(ctx, `水平线预览 ${fmt(point.y, 2)} · 点击放置`);
+    else if (tool === 'vline') setKlineStatus(ctx, `垂直线预览 ${point.x} · 点击放置`);
+    else if (ctx.start) setKlineStatus(ctx, `起点 ${ctx.start.x} · ${fmt(ctx.start.y, 2)} → 终点预览 ${point.x} · ${fmt(point.y, 2)}`);
   };
   ctx.axisHandler = ev => {
     if (!ctx.rows.length) return;
@@ -1183,7 +1392,15 @@ function registerKlineChart(chartId, opts = {}) {
     }
     if (idx >= 0) updateKlineReadout(ctx, idx);
   };
-  ctx.outHandler = () => updateKlineReadout(ctx, ctx.rows.length - 1);
+  ctx.outHandler = () => {
+    updateKlineReadout(ctx, ctx.rows.length - 1);
+    if (ctx.drawMode) {
+      clearKlinePreview(ctx);
+      setKlineStatus(ctx, ctx.start
+        ? `起点 ${ctx.start.x} · ${fmt(ctx.start.y, 2)} → 移动鼠标预览，点击落点`
+        : klineDrawHint(ctx));
+    }
+  };
   chart.getZr().on('click', ctx.handler);
   chart.getZr().on('mousemove', ctx.pointerHandler);
   chart.getZr().on('globalout', ctx.outHandler);
@@ -1203,15 +1420,31 @@ function toggleKlineDraw(chartId) {
   }
   ctx.drawMode = !ctx.drawMode;
   ctx.start = null;
+  ctx.hover = null;
+  clearKlinePreview(ctx);
   ctx.chart.getZr().setCursorStyle(ctx.drawMode ? 'crosshair' : 'default');
   updateKlineToolbar(ctx);
-  if (ctx.drawMode) setKlineStatus(ctx, '划线模式：点两个位置，自动保存');
+  if (ctx.drawMode) setKlineStatus(ctx, klineDrawHint(ctx));
   else setKlineStatus(ctx, `已有 ${ctx.lines.length} 条划线`);
+}
+function cancelKlineDraw(chartId) {
+  const ctx = _klineCtx.get(chartId);
+  if (!ctx) return;
+  ctx.start = null;
+  ctx.hover = null;
+  clearKlinePreview(ctx);
+  ctx.drawMode = false;
+  try { ctx.chart.getZr().setCursorStyle('default'); } catch (e) { }
+  updateKlineToolbar(ctx);
+  setKlineStatus(ctx, `已取消划线 · 已有 ${ctx.lines.length} 条划线`);
 }
 function undoKlineDrawing(chartId) {
   const ctx = _klineCtx.get(chartId);
   if (!ctx || !ctx.lines.length) return toast('当前没有可撤销的划线', 'err');
   ctx.lines.pop();
+  ctx.start = null;
+  ctx.hover = null;
+  clearKlinePreview(ctx);
   saveKlineLines(ctx.secid, ctx.period, ctx.lines);
   applyKlineDrawings(ctx);
   updateKlineToolbar(ctx);
@@ -1223,6 +1456,8 @@ function clearKlineDrawings(chartId) {
   if (!confirm('清除当前周期的全部划线？')) return;
   ctx.lines = [];
   ctx.start = null;
+  ctx.hover = null;
+  clearKlinePreview(ctx);
   saveKlineLines(ctx.secid, ctx.period, ctx.lines);
   applyKlineDrawings(ctx);
   updateKlineToolbar(ctx);
@@ -1290,9 +1525,13 @@ document.addEventListener('fullscreenchange', () => {
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   const panel = document.querySelector('.kline-panel.kline-fullscreen');
-  if (!panel) return;
-  const chartId = panel.querySelector('.kline-chart')?.id;
-  toggleKlineFullscreen(panel.id, chartId);
+  if (panel) {
+    const chartId = panel.querySelector('.kline-chart')?.id;
+    toggleKlineFullscreen(panel.id, chartId);
+    return;
+  }
+  const ctx = activeKlineContext();
+  if (ctx?.drawMode) cancelKlineDraw(ctx.chartId);
 });
 function activeKlineContext() {
   if ($('#stockModalChart')) return _klineCtx.get('stockModalChart') || null;
@@ -1500,6 +1739,7 @@ async function openStock(q) {
           <span class="kline-status" id="stockKlineStatus">← / → 平移 · 滚轮缩放</span>
           <span class="kline-ind-tag">BOLL 20,2</span><span class="kline-ind-tag">MACD 12,26,9</span>
           <span class="spacer"></span>
+          ${klineDrawToolsHTML('stockModalChart')}
           <button class="btn small ghost kline-draw-btn" onclick="toggleKlineDraw('stockModalChart')" disabled>✎ 划线</button>
           <button class="btn small ghost kline-undo-btn" onclick="undoKlineDrawing('stockModalChart')" disabled>撤销</button>
           <button class="btn small ghost kline-clear-btn" onclick="clearKlineDrawings('stockModalChart')" disabled>清除</button>
@@ -1586,7 +1826,7 @@ async function drawStockChart(secid, type) {
       const rows = await klineRowsForPeriod(secid, type, 260, false);
       if (!rows.length) { toast('暂无K线数据', 'err'); return; }
       const pack = klineChartPack(rows, { start: rows.length < 80 ? 0 : 40 });
-      pack.option.series = pack.baseSeries.concat(klineDrawingSeries(secid, type, rows));
+      pack.option.series = pack.baseSeries.concat(klineDrawingSeries({ secid, period: type, rows }));
       setChart('stockModalChart', pack.option);
       registerKlineChart('stockModalChart', { secid, period: type, rows, baseSeries: pack.baseSeries, ind: pack.ind, readoutId: 'stockKlineReadout', panelId: 'stockKlinePanel' });
     }
