@@ -267,9 +267,19 @@ async function viewMarket(params = {}) {
             <button class="btn small ghost kline-draw-btn" onclick="toggleKlineDraw('marketChart')" disabled>✎ 划线</button>
             <button class="btn small ghost kline-undo-btn" onclick="undoKlineDrawing('marketChart')" disabled>撤销</button>
             <button class="btn small ghost kline-clear-btn" onclick="clearKlineDrawings('marketChart')" disabled>清除</button>
-            <button class="btn small ghost kline-fs-btn" onclick="toggleKlineFullscreen('marketKlinePanel','marketChart')">⛶ 全屏</button>
+            <button class="btn small ghost kline-fs-btn" onclick="toggleKlineFullscreen('marketKlinePanel','marketChart')">⛶ 霸屏</button>
           </div>
           <div class="kline-readout" id="marketKlineReadout"><span class="kl-empty">移动鼠标查看 K 线 OHLC · BOLL · MACD</span></div>
+          <div class="kline-legend" aria-label="K线线条含义">
+            <span class="lg" title="5 日收盘价简单移动平均，图中的黄色线"><i style="background:#f0b429"></i>MA5 · 5日均线</span>
+            <span class="lg" title="10 日收盘价简单移动平均，图中的橙色线"><i style="background:#ff8a65"></i>MA10 · 10日均线</span>
+            <span class="lg" title="20 日收盘价简单移动平均，图中的蓝色线"><i style="background:#4c8dff"></i>MA20 · 20日均线</span>
+            <span class="lg" title="60 日收盘价简单移动平均，图中的紫色线"><i style="background:#a78bfa"></i>MA60 · 60日均线</span>
+            <span class="lg" title="BOLL 上轨/下轨：20 日均线 ± 2 倍标准差，图中半透明黄色带"><i class="boll-band"></i>BOLL 上/下轨</span>
+            <span class="lg" title="BOLL 中轨：20 日收盘均线，图中灰白色线"><i class="boll-mid"></i>BOLL 中轨</span>
+            <span class="lg" title="MACD 的 9 日 EMA 信号线，副图中的黄色线"><i class="dea"></i>DEA · MACD信号线</span>
+            <span class="hint">MA=收盘均线 · BOLL=20日±2σ · 黄线优先看 MA5/BOLL/DEA</span>
+          </div>
           <div class="chart-box kline-chart" id="marketChart"></div>
         </div>
         <div class="rotation-note" id="marketMeta">数据来源：东方财富公开接口 · 仅供学习研究</div>
@@ -641,3 +651,4 @@ function exportWatch() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   toast('已导出自选 CSV', 'ok');
 }
+

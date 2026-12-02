@@ -1233,7 +1233,7 @@ function toggleKlineFullscreen(panelId, chartId) {
   if (!panel) return;
   const on = panel.classList.toggle('kline-fullscreen');
   const btn = panel.querySelector('.kline-fs-btn');
-  if (btn) btn.textContent = on ? '⤢ 退出全屏' : '⛶ 全屏';
+  if (btn) btn.textContent = on ? '⤢ 退出霸屏' : '⛶ 霸屏';
   const any = document.querySelector('.kline-panel.kline-fullscreen');
   document.body.classList.toggle('kline-fs-open', !!any);
   setTimeout(() => {
@@ -1450,9 +1450,18 @@ async function openStock(q) {
           <button class="btn small ghost kline-draw-btn" onclick="toggleKlineDraw('stockModalChart')" disabled>✎ 划线</button>
           <button class="btn small ghost kline-undo-btn" onclick="undoKlineDrawing('stockModalChart')" disabled>撤销</button>
           <button class="btn small ghost kline-clear-btn" onclick="clearKlineDrawings('stockModalChart')" disabled>清除</button>
-          <button class="btn small ghost kline-fs-btn" onclick="toggleKlineFullscreen('stockKlinePanel','stockModalChart')">⛶ 全屏</button>
+          <button class="btn small ghost kline-fs-btn" onclick="toggleKlineFullscreen('stockKlinePanel','stockModalChart')">⛶ 霸屏</button>
         </div>
         <div class="kline-readout" id="stockKlineReadout"><span class="kl-empty">移动鼠标查看 K 线 OHLC · BOLL · MACD</span></div>
+        <div class="kline-legend" aria-label="K线线条含义">
+          <span class="lg" title="5 日收盘价简单移动平均，图中的黄色线"><i style="background:#f0b429"></i>MA5 · 5日均线</span>
+          <span class="lg" title="10 日收盘价简单移动平均，图中的橙色线"><i style="background:#ff8a65"></i>MA10 · 10日均线</span>
+          <span class="lg" title="20 日收盘价简单移动平均，图中的蓝色线"><i style="background:#4c8dff"></i>MA20 · 20日均线</span>
+          <span class="lg" title="60 日收盘价简单移动平均，图中的紫色线"><i style="background:#a78bfa"></i>MA60 · 60日均线</span>
+          <span class="lg" title="BOLL 上轨/下轨：20 日均线 ± 2 倍标准差，图中半透明黄色带"><i class="boll-band"></i>BOLL 上/下轨</span>
+          <span class="lg" title="BOLL 中轨：20 日收盘均线，图中灰白色线"><i class="boll-mid"></i>BOLL 中轨</span>
+          <span class="lg" title="MACD 的 9 日 EMA 信号线，副图中的黄色线"><i class="dea"></i>DEA · MACD信号线</span>
+        </div>
         <div id="stockModalChart" class="kline-chart"></div>
       </div>
     </div>`);
@@ -1530,3 +1539,4 @@ async function drawStockChart(secid, type) {
     }
   } catch (e) { toast('图表加载失败：' + e.message, 'err'); }
 }
+
