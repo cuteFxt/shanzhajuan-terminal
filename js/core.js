@@ -268,6 +268,8 @@ const TX_KLINE = 'https://web.ifzq.gtimg.cn/appstock/app/kline/kline';
 const TX_MIN = 'https://web.ifzq.gtimg.cn/appstock/app/minute/query';
 function txSymbol(secid) {
   const [m, c] = String(secid || '').split('.');
+  // 东财国际现货 122.XAU（伦敦金）；旧数据可能存成 0.XAU。
+  if (String(c).toUpperCase() === 'XAU' && ['122', '0', ''].includes(m)) return 'hf_XAU';
   if (m === '1') return 'sh' + c;
   if (m === '0') {
     if (/^(399|000|001|002|003|300|301)/.test(c)) return 'sz' + c;
@@ -367,6 +369,27 @@ async function tencentQuote(secids) {
   const text = new TextDecoder('gbk').decode(await r.arrayBuffer());
   const out = [];
   for (const line of text.split(';')) {
+    const mhf = line.match(/v_(hf_[A-Za-z0-9_]+)="([^"]*)"/i);
+    if (mhf) {
+      if (mhf[1].toLowerCase() !== 'hf_xau') continue;
+      const a = mhf[2].split(',');
+      if (a.length < 14 || !a[0]) continue;
+      const price = num(a[0]), prevClose = num(a[7]);
+      out.push({
+        code: 'XAU', name: a[13] || '伦敦金', market: 122,
+        price, chg: num(a[1]),
+        chgAmt: price != null && prevClose != null ? +(price - prevClose).toFixed(2) : null,
+        vol: 0, amount: null,
+        high: num(a[4]), low: num(a[5]), open: num(a[8]), prevClose,
+        quoteDate: a[12] ? String(a[12]).replace(/-/g, '') : null,
+        turnover: null, pe: null,
+        mktCap: null, floatCap: null, mainIn: null, mainPct: null,
+        upCount: null, downCount: null, flatCount: null,
+        leadStock: null, leadCode: null, industry: null,
+        secid: '122.XAU', raw: a,
+      });
+      continue;
+    }
     const m = line.match(/v_([a-z]{2}\d{6})="([^"]*)"/i);
     if (!m) continue;
     const a = m[2].split('~');

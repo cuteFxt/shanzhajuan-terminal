@@ -491,13 +491,26 @@ async function viewWatchlist() {
 
   try {
     // 自选先用腾讯批量（1 个请求拿全部价格），东财只作为兜底
-    let quotes = await API.batchQuotes(list.map(x => x.secid));
-    if (!quotes.length) quotes = await API.ulist(list.map(x => x.secid).join(','), 'f2,f3,f4,f6,f8,f9,f10,f12,f13,f14,f62,f100,f184');
+    let quotes = [];
+    try { quotes = await API.batchQuotes(list.map(x => x.secid)); } catch (e) { /* 批量源整体失败时仍保留自选行 */ }
+    if (!quotes.length) {
+      try { quotes = await API.ulist(list.map(x => x.secid).join(','), 'f2,f3,f4,f6,f8,f9,f10,f12,f13,f14,f62,f100,f184'); } catch (e) { /* 占位行兜底 */ }
+    }
     if (token !== SZJ.token) return;
-    quotes.sort((a, b) => (b.chg == null ? -99 : b.chg) - (a.chg == null ? -99 : a.chg));
-    _watchQuotes = quotes;
-    _watchSelected = _watchSelected && quotes.some(q => q.code === _watchSelected) ? _watchSelected : quotes[0]?.code || '';
-    renderWatchTable(quotes);
+    // 批量源可能不认识某个市场（例如伦敦金 122.XAU）。自选列表以本地条目为准，
+    // 取不到报价的标的也要保留一行，避免“已加入自选却整行消失”。
+    const quoteMap = new Map(quotes.map(q => [String(q.code), q]));
+    const rows = list.map(item => quoteMap.get(String(item.code)) || {
+      code: item.code, name: item.name, secid: item.secid, market: null,
+      price: null, chg: null, chgAmt: null, amount: null, turnover: null,
+      volRatio: null, pe: null, mainIn: null, mainPct: null,
+      high: null, low: null, open: null, prevClose: null,
+      quoteDate: null, industry: null,
+    });
+    rows.sort((a, b) => (b.chg == null ? -99 : b.chg) - (a.chg == null ? -99 : a.chg));
+    _watchQuotes = rows;
+    _watchSelected = _watchSelected && rows.some(q => q.code === _watchSelected) ? _watchSelected : rows[0]?.code || '';
+    renderWatchTable(rows);
     if (_watchSelected) selectWatchStock(_watchSelected);
     startWatchStream(list.map(x => x.secid), rows => updateWatchPrices(rows));
   } catch (e) {

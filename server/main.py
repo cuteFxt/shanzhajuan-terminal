@@ -33,7 +33,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-APP_VERSION = "1.4.4"
+APP_VERSION = "1.4.5"
 
 # 必须在创建任何窗口前声明 DPI 感知，否则 150% 缩放下 GetSystemMetrics 只返回逻辑尺寸。
 if os.name == "nt":
@@ -571,6 +571,10 @@ def _tencent_symbol(secid: str) -> str | None:
     if len(parts) != 2:
         return None
     market, code = parts
+    # 东财国际现货：122.XAU（伦敦金/现货黄金）。腾讯外盘代码是 hf_XAU，
+    # 不支持 sh/sz/bj 前缀，单独映射，否则自选批量报价会整行丢失。
+    if code.upper() == "XAU" and market in ("122", "0", ""):
+        return "hf_XAU"
     if market == "1":
         return "sh" + code
     if market == "0":
@@ -663,11 +667,103 @@ def _quote_from_tencent(sym: str, payload: str) -> dict[str, Any] | None:
     }
 
 
+def _quote_from_tencent_hf(sym: str, payload: str) -> dict[str, Any] | None:
+    """腾讯外盘 hf_ 行情（伦敦金 hf_XAU），字段是逗号分隔而非 A 股 ~ 分隔。"""
+    a = str(payload or "").split(",")
+    if len(a) < 14 or not a[0]:
+        return None
+    price = _f(a[0])
+    prev_close = _f(a[7])
+    chg_pct = _f(a[1])
+    chg_amt = None
+    if price is not None and prev_close is not None:
+        chg_amt = round(price - prev_close, 2)
+    return {
+        "code": "XAU",
+        "name": a[13] or "伦敦金",
+        "market": 122,
+        "price": price,
+        "chg": chg_pct,
+        "chgAmt": chg_amt,
+        "vol": 0,
+        "amount": None,
+        "amp": None,
+        "turnover": None,
+        "pe": None,
+        "volRatio": None,
+        "high": _f(a[4]),
+        "low": _f(a[5]),
+        "open": _f(a[8]),
+        "prevClose": prev_close,
+        "mktCap": None,
+        "floatCap": None,
+        "mainIn": None,
+        "mainPct": None,
+        "upCount": None,
+        "downCount": None,
+        "flatCount": None,
+        "leadStock": None,
+        "leadCode": None,
+        "industry": None,
+        "quoteDate": str(a[12]).replace("-", "") if len(a) > 12 else None,
+        "secid": "122.XAU",
+    }
+
+
+async def _eastmoney_quote_by_secid(secid: str) -> dict[str, Any] | None:
+    """腾讯批量不认识的国际现货（如 123.HLAU 港伦敦金）走东财单票快照。"""
+    fields = "f43,f44,f45,f46,f47,f48,f57,f58,f60,f169,f170,f168,f162,f167,f116,f117,f184,f100"
+    url = (
+        "https://push2.eastmoney.com/api/qt/stock/get"
+        f"?secid={secid}&fltt=2&invt=2&fields={fields}"
+    )
+    try:
+        payload = await _fetch_fast(url, timeout=4.0, retries=1)
+    except Exception:  # noqa: BLE001
+        return None
+    d = (payload or {}).get("data") or {}
+    if not d or not d.get("f57"):
+        return None
+    try:
+        market = int(str(secid).split(".")[0])
+    except (TypeError, ValueError):
+        market = 0
+    return {
+        "code": d.get("f57"),
+        "name": d.get("f58"),
+        "market": market,
+        "price": _f(d.get("f43")),
+        "chg": _f(d.get("f170")),
+        "chgAmt": _f(d.get("f169")),
+        "vol": _f(d.get("f47")),
+        "amount": _f(d.get("f48")),
+        "amp": None,
+        "turnover": _f(d.get("f168")),
+        "pe": _f(d.get("f162")),
+        "volRatio": None,
+        "high": _f(d.get("f44")),
+        "low": _f(d.get("f45")),
+        "open": _f(d.get("f46")),
+        "prevClose": _f(d.get("f60")),
+        "mktCap": _f(d.get("f116")),
+        "floatCap": _f(d.get("f117")),
+        "mainIn": None,
+        "mainPct": _f(d.get("f184")),
+        "upCount": None,
+        "downCount": None,
+        "flatCount": None,
+        "leadStock": None,
+        "leadCode": None,
+        "industry": d.get("f100") or None,
+        "quoteDate": None,
+        "secid": secid,
+    }
+
+
 async def _tencent_batch(secids: list[str], timeout: float = 2.5) -> list[dict[str, Any]]:
-    syms = [_tencent_symbol(s) for s in secids]
+    requested = [str(s or "").strip() for s in secids if str(s or "").strip()]
+    syms = [_tencent_symbol(s) for s in requested]
     syms = [s for s in syms if s]
-    if not syms:
-        return []
     out: list[dict[str, Any]] = []
     # qt.gtimg.cn 单 URL 不宜过长，60 个一批足够覆盖指数和自选。
     for i in range(0, len(syms), 60):
@@ -677,12 +773,27 @@ async def _tencent_batch(secids: list[str], timeout: float = 2.5) -> list[dict[s
             timeout=timeout,
         )
         for line in text.split(";"):
+            mhf = re.search(r'v_(hf_[A-Za-z0-9_]+)="([^"]*)"', line.strip(), re.I)
+            if mhf:
+                if mhf.group(1).lower() == "hf_xau":
+                    q = _quote_from_tencent_hf(mhf.group(1).lower(), mhf.group(2))
+                    if q:
+                        out.append(q)
+                continue
             m = re.search(r'v_([a-z]{2}\d{6})="([^"]*)"', line.strip(), re.I)
             if not m:
                 continue
             q = _quote_from_tencent(m.group(1).lower(), m.group(2))
             if q:
                 out.append(q)
+    # 腾讯不覆盖的国际现货（如 123.HLAU）补东财单票；失败时前端仍保留占位行。
+    seen = {str(q.get("secid") or "") for q in out}
+    for secid in requested:
+        if not secid.startswith(("122.", "123.")) or secid in seen:
+            continue
+        q = await _eastmoney_quote_by_secid(secid)
+        if q:
+            out.append(q)
     return out
 
 
