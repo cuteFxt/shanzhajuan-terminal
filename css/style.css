@@ -395,9 +395,37 @@ a{color:var(--blue);text-decoration:none}
 .pos-form-total{margin-top:13px;padding:9px 10px;border:1px solid var(--line);border-radius:7px;background:#121925;font:600 13px Consolas,"DIN Alternate",monospace;color:#dfe6f2}
 .pos-form-tip{margin-top:8px;font-size:10.5px;line-height:1.55;color:var(--dim)}
 .pos-form-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:15px}
+.pos-history-grid{font-size:11.5px}
+.pos-history-grid thead th{font-size:10.5px}
+.pos-history-grid tbody td{height:44px}
+.pos-realized{font:600 12px Consolas,"DIN Alternate",monospace;white-space:nowrap}
+.pos-realized.up{color:var(--red)}
+.pos-realized.down{color:var(--green)}
+.pos-realized.flat{color:var(--dim)}
+.watch-actions{white-space:nowrap}
+.watch-actions .btn.small{padding:0 6px;margin-right:2px}
+.modal.stock-note-modal{width:620px}
+.stock-note-input{width:100%;min-height:260px;resize:vertical;background:#0c1119;color:var(--text);border:1px solid var(--line2);border-radius:7px;padding:10px;outline:none;font:12px/1.7 "Microsoft YaHei",sans-serif}
+.stock-note-input:focus{border-color:#3b4b67}
 @media(max-width:1320px){
   .pos-cal-day{min-height:68px}
   .pos-cal-value{font-size:15px}
   .pos-cal-summary b{font-size:14px}
 }
+
+/* ---------- K线工具栏 / 全屏 ---------- */
+.kline-panel{display:flex;flex-direction:column;min-height:0}
+.kline-toolbar{display:flex;align-items:center;gap:6px;padding:5px 10px;border-bottom:1px solid #18202d;background:#0d131d;flex-wrap:wrap}
+.kline-toolbar .spacer{flex:1}
+.kline-status{font-size:10px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:52%}
+.kline-toolbar .btn.small{height:23px;padding:0 7px;font-size:10.5px}
+.kline-toolbar .btn.small.active{border-color:rgba(240,180,41,.65);color:#f0b429;background:rgba(240,180,41,.08)}
+.kline-toolbar button:disabled{opacity:.32;cursor:default}
+.kline-panel .kline-chart{min-height:0}
+.kline-panel.kline-fullscreen{position:fixed;inset:10px;z-index:150;background:#0e141e;border:1px solid #2c3a51;border-radius:12px;padding:6px;box-shadow:0 30px 100px rgba(0,0,0,.75)}
+.kline-panel.kline-fullscreen .kline-chart{height:auto!important;flex:1;width:100%}
+.kline-panel.kline-fullscreen .chart-box{height:auto!important;flex:1;width:100%}
+.kline-panel.kline-fullscreen .kline-toolbar{padding:7px 6px;flex:none}
+body.kline-fs-open{overflow:hidden}
+
 

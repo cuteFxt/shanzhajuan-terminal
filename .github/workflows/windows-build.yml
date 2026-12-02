@@ -57,6 +57,6 @@ jobs:
           files: |
             dist/shanzhajuan-terminal_win64_portable.zip
             dist/SHA256.txt
-          body_path: CHANGELOG.md
+          body_path: RELEASE_NOTES_v1.2.0.md
           overwrite_files: true
           fail_on_unmatched_files: true

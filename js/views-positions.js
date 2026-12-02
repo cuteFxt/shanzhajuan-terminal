@@ -14,7 +14,7 @@ const _posCalState = {
   initialized: false,
 };
 
-function positionsData() {
+function positionRawData() {
   const raw = Store.get('positions', []);
   if (!Array.isArray(raw)) return [];
   return raw.map(p => {
@@ -22,6 +22,9 @@ function positionsData() {
     const cost = num(p?.cost);
     const qty = num(p?.qty);
     const buyDate = /^\d{4}-\d{2}-\d{2}$/.test(String(p?.buyDate || '')) ? String(p.buyDate) : fmtDate();
+    const status = p?.status === 'closed' ? 'closed' : 'open';
+    const sellPrice = num(p?.sellPrice);
+    const sellDate = /^\d{4}-\d{2}-\d{2}$/.test(String(p?.sellDate || '')) ? String(p.sellDate) : null;
     return {
       code,
       name: String(p?.name || code),
@@ -30,8 +33,20 @@ function positionsData() {
       cost,
       qty,
       buyDate,
+      status,
+      sellPrice: status === 'closed' ? sellPrice : null,
+      sellDate: status === 'closed' ? sellDate : null,
+      closedAt: p?.closedAt || null,
     };
   }).filter(p => /^\d{6}$/.test(p.code) && p.cost != null && p.cost > 0 && p.qty != null && p.qty > 0);
+}
+
+function positionsData() {
+  return positionRawData().filter(p => p.status !== 'closed');
+}
+
+function historyPositionsData() {
+  return positionRawData().filter(p => p.status === 'closed');
 }
 
 function savePositionsData(list) {
@@ -48,11 +63,15 @@ function positionQuoteDate(q) {
   return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`;
 }
 
+function positionDaysBetween(startDate, endDate) {
+  const start = new Date(String(startDate || endDate || fmtDate()) + 'T00:00:00');
+  const end = new Date(String(endDate || fmtDate()) + 'T00:00:00');
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return null;
+  return Math.max(1, Math.round((end - start) / 86400000) + 1);
+}
+
 function positionHoldingDays(buyDate) {
-  const start = new Date(String(buyDate || fmtDate()) + 'T00:00:00');
-  const today = new Date(fmtDate() + 'T00:00:00');
-  if (Number.isNaN(start.getTime())) return null;
-  return Math.max(1, Math.round((today - start) / 86400000) + 1);
+  return positionDaysBetween(buyDate, fmtDate());
 }
 
 function positionDayBase(q) {
@@ -129,6 +148,32 @@ function buildPositionRows(list) {
   };
 }
 
+function buildHistoryRows(list) {
+  const rows = list.map(p => {
+    if (p.sellPrice == null || p.sellPrice <= 0 || !p.sellDate) return null;
+    const totalCost = p.cost * p.qty;
+    const proceeds = p.sellPrice * p.qty;
+    const pnl = (p.sellPrice - p.cost) * p.qty;
+    const pnlPct = (p.sellPrice / p.cost - 1) * 100;
+    return {
+      ...p,
+      totalCost,
+      proceeds,
+      pnl,
+      pnlPct,
+      holdingDays: positionDaysBetween(p.buyDate, p.sellDate),
+    };
+  }).filter(Boolean);
+  return {
+    rows,
+    totalCost: rows.reduce((a, r) => a + r.totalCost, 0),
+    totalProceeds: rows.reduce((a, r) => a + r.proceeds, 0),
+    totalPnl: rows.length ? rows.reduce((a, r) => a + r.pnl, 0) : null,
+    winCount: rows.filter(r => r.pnl > 0).length,
+    loseCount: rows.filter(r => r.pnl < 0).length,
+  };
+}
+
 function positionFilterOptions(list) {
   return list.map(p => `<option value="${esc(p.code)}">${esc(p.name)} ${esc(p.code)}</option>`).join('');
 }
@@ -137,6 +182,7 @@ async function viewPositions() {
   stopWatchStream();
   const token = SZJ.token;
   const list = positionsData();
+  const history = historyPositionsData();
 
   if (!_posCalState.initialized) {
     const today = new Date();
@@ -152,7 +198,7 @@ async function viewPositions() {
   }
 
   viewRoot.innerHTML = `
-    <div class="view-title"><h2>持仓股</h2><p id="posSub">${list.length ? `共 ${list.length} 只 · 记录成本与数量，自动计算浮盈和持仓结构` : '记录买入成本与数量，生成持仓盈亏与月度日历'}</p></div>
+    <div class="view-title"><h2>持仓股</h2><p id="posSub">${list.length ? `共 ${list.length} 只 · 记录成本与数量，自动计算浮盈和持仓结构` : '记录买入成本与数量，生成持仓盈亏与月度日历'}${history.length ? ` · 历史 ${history.length} 笔` : ''}</p></div>
     <div class="toolbar">
       <button class="btn primary" onclick="openPositionEditor()">＋ 新增持仓</button>
       <button class="btn ghost" onclick="go('positions')">刷新行情</button>
@@ -167,8 +213,12 @@ async function viewPositions() {
       <div class="stat"><label>今日盈亏</label><b id="posDay">--</b><small id="posDaySub">按现价相对昨收</small></div>
     </div>
     <div class="panel" style="margin-top:10px">
-      <div class="panel-head"><h3>持仓明细</h3><span class="sub">成本 / 数量可随时编辑</span><span class="spacer"></span><span class="dim" id="posCount"></span></div>
+      <div class="panel-head"><h3>持仓明细</h3><span class="sub">成本 / 数量可随时编辑，点“清仓”转入历史</span><span class="spacer"></span><span class="dim" id="posCount"></span></div>
       <div class="panel-body no-pad" id="posTableWrap">${list.length ? loadingHtml('正在读取持仓行情…') : positionTableEmptyHtml()}</div>
+    </div>
+    <div class="panel" style="margin-top:12px">
+      <div class="panel-head"><h3>历史持仓</h3><span class="sub">已清仓 · 按卖出价计算已实现盈亏</span><span class="spacer"></span><b class="pos-realized" id="posHistoryTotal">--</b><button class="btn small ghost" onclick="exportHistoryPositions()">导出历史 CSV</button></div>
+      <div class="panel-body no-pad" id="posHistoryWrap"></div>
     </div>
     <div class="panel" style="margin-top:12px">
       <div class="panel-head">
@@ -188,9 +238,10 @@ async function viewPositions() {
       <div id="posCalendarBody">${list.length ? loadingHtml('正在计算持仓日历…') : '<div class="empty" style="padding:44px 20px">添加持仓后，这里会按日显示盈亏。</div>'}</div>
       <div id="posCalSummary"></div>
     </div>
-    <div class="pos-method">口径：历史盈亏 =（现价 − 成本价）× 数量；今日盈亏 =（现价 − 昨收）× 数量；回本需涨 = 成本价 / 现价 − 1；持仓占比 = 个股市值 / 全部持仓市值；持股天数按自然日。日历按当前持仓数量回溯日K，不含已平仓、手续费与税费。</div>`;
+    <div class="pos-method">口径：持仓页“历史盈亏” =（现价 − 成本价）× 数量；今日盈亏 =（现价 − 昨收）× 数量；回本需涨 = 成本价 / 现价 − 1；持仓占比 = 个股市值 / 全部持仓市值；持股天数按自然日。历史持仓按（卖出价 − 成本价）× 数量结算已实现盈亏，不含手续费与税费；日历只回溯当前持仓，不含已清仓。</div>`;
 
   renderPositionSummary(buildPositionRows(list));
+  renderPositionHistory();
   if (!list.length) {
     $('#posCount').textContent = '0 只';
     return;
@@ -279,18 +330,61 @@ function renderPositionTable(rows) {
   }
   box.innerHTML = `<table class="grid pos-grid">
     <thead><tr>
-      <th style="width:22%">持仓</th>
-      <th style="width:10%">现价 / 成本</th>
-      <th style="width:11%">数量 / 市值</th>
-      <th style="width:9%">持仓占比</th>
-      <th style="width:12%">历史盈亏</th>
-      <th style="width:11%">今日盈亏</th>
-      <th style="width:9%">回本需涨</th>
-      <th style="width:8%">持股天数</th>
-      <th style="width:8%">操作</th>
+      <th style="width:20%">持仓</th>
+      <th style="width:9%">现价 / 成本</th>
+      <th style="width:10%">数量 / 市值</th>
+      <th style="width:8%">持仓占比</th>
+      <th style="width:11%">历史盈亏</th>
+      <th style="width:10%">今日盈亏</th>
+      <th style="width:8%">回本需涨</th>
+      <th style="width:7%">持股天数</th>
+      <th style="width:17%">操作</th>
     </tr></thead>
     <tbody>${rows.map(positionRowHtml).join('')}</tbody>
   </table>`;
+}
+
+function renderPositionHistory() {
+  const box = $('#posHistoryWrap');
+  if (!box) return;
+  const data = buildHistoryRows(historyPositionsData());
+  const total = $('#posHistoryTotal');
+  if (total) {
+    total.textContent = data.totalPnl == null
+      ? '暂无已清仓记录'
+      : `已实现 ${fmtPosMoney(data.totalPnl)} · 盈利 ${data.winCount} / 亏损 ${data.loseCount}`;
+    total.className = 'pos-realized ' + (data.totalPnl == null ? '' : cls(data.totalPnl));
+  }
+  if (!data.rows.length) {
+    box.innerHTML = `<div class="empty-mini" style="padding:22px 12px">还没有已清仓记录。持仓明细里点“清仓”，记录卖出价后会在这里结算历史盈亏。</div>`;
+    return;
+  }
+  box.innerHTML = `<table class="grid pos-grid pos-history-grid">
+    <thead><tr>
+      <th style="width:20%">股票</th>
+      <th style="width:8%">数量</th>
+      <th style="width:11%">成本 / 卖出</th>
+      <th style="width:16%">买入 / 清仓</th>
+      <th style="width:7%">持股</th>
+      <th style="width:12%">已实现盈亏</th>
+      <th style="width:8%">收益率</th>
+      <th style="width:10%">操作</th>
+    </tr></thead>
+    <tbody>${data.rows.map(historyPositionRowHtml).join('')}</tbody>
+  </table>`;
+}
+
+function historyPositionRowHtml(p) {
+  return `<tr data-code="${esc(p.code)}">
+    <td><div class="pos-name" onclick="openStock({code:'${esc(p.code)}',name:'${esc(p.name)}',secid:'${esc(p.secid)}'})" title="查看个股详情"><b>${esc(p.name)}</b><small>${esc(p.code)}</small></div></td>
+    <td><div class="pos-two"><b>${fmtPosQty(p.qty)}</b><small>${fmtPosMoney(p.totalCost, 2, false)}</small></div></td>
+    <td><div class="pos-two"><b>成本 ${fmt(p.cost, 3)}</b><small>卖出 ${fmt(p.sellPrice, 3)}</small></div></td>
+    <td><div class="pos-two"><b>${esc(p.buyDate)}</b><small>清仓 ${esc(p.sellDate || '--')}</small></div></td>
+    <td><div class="pos-two"><b>${p.holdingDays == null ? '--' : p.holdingDays}</b><small>天</small></div></td>
+    <td><div class="pos-two"><b class="${cls(p.pnl)}">${fmtPosMoney(p.pnl)}</b><small>${fmtPosMoney(p.proceeds, 2, false)} 回款</small></div></td>
+    <td class="${cls(p.pnlPct)}" style="font:600 12px Consolas,monospace">${fmtPct(p.pnlPct)}</td>
+    <td class="pos-actions"><button class="btn small ghost" onclick="event.stopPropagation();openStockNote('${esc(p.code)}','${esc(p.name)}')">笔记</button><button class="pos-del" onclick="event.stopPropagation();removeHistoryPosition('${esc(p.code)}')">删</button></td>
+  </tr>`;
 }
 
 function positionRowHtml(p) {
@@ -321,6 +415,8 @@ function positionRowHtml(p) {
     <td>${breakEvenHtml}</td>
     <td><div class="pos-two"><b>${p.holdingDays == null ? '--' : p.holdingDays}</b><small>天</small></div></td>
     <td class="pos-actions">
+      <button class="btn small ghost" onclick="event.stopPropagation();openStockNote('${esc(p.code)}','${esc(p.name)}')">笔记</button>
+      <button class="btn small ghost" onclick="event.stopPropagation();openClosePosition('${esc(p.code)}')">清仓</button>
       <button class="btn small" onclick="event.stopPropagation();openPositionEditor({id:'${esc(p.code)}'})">编辑</button>
       <button class="pos-del" onclick="event.stopPropagation();removePosition('${esc(p.code)}')">删</button>
     </td>
@@ -418,12 +514,17 @@ async function savePosition() {
     cost,
     qty,
     buyDate,
+    status: 'open',
+    sellPrice: null,
+    sellDate: null,
+    closedAt: null,
   };
   // 编辑时原位替换，避免保存后持仓行跳到列表末尾；新增才追加。
-  const next = editing && old
+  const nextOpen = editing && old
     ? list.map(p => p.code === editing ? item : p)
     : list.filter(p => p.code !== code).concat(item);
-  savePositionsData(next);
+  const history = positionRawData().filter(p => p.status === 'closed');
+  savePositionsData(nextOpen.concat(history));
   closeModal();
   toast(`已保存持仓：${name}`, 'ok');
   go('positions');
@@ -433,9 +534,96 @@ function removePosition(code) {
   const item = positionsData().find(p => p.code === code);
   if (!item) return;
   if (!confirm(`确定删除持仓「${item.name}」？本地记录会被移除，不影响券商账户。`)) return;
-  savePositionsData(positionsData().filter(p => p.code !== code));
+  savePositionsData(positionRawData().filter(p => p.status !== 'closed' ? p.code !== code : true));
   toast('已删除持仓：' + item.name);
   go('positions');
+}
+
+function openClosePosition(code) {
+  const item = positionsData().find(p => p.code === code);
+  if (!item) return;
+  const q = positionQuote(item);
+  const price = q?.price != null && Number.isFinite(+q.price) ? +q.price : null;
+  const today = fmtDate();
+  openModal(`
+    <div class="modal-head">
+      <div><div class="mname">清仓 ${esc(item.name)}</div><div class="mcode">${esc(item.code)} · 全部 ${fmtPosQty(item.qty)} 股</div></div>
+      <span class="spacer"></span>
+      <button class="modal-close" onclick="closeModal()">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="pos-form">
+        <div class="field"><label>卖出价（元 / 股）</label><input id="closePrice" type="number" min="0" step="0.001" value="${price == null ? '' : fmt(price, 3)}" oninput="updateClosePreview()"></div>
+        <div class="field"><label>卖出日期</label><input id="closeDate" type="date" min="${esc(item.buyDate)}" max="${today}" value="${today}" onchange="updateClosePreview()"></div>
+      </div>
+      <div class="pos-form-total" id="closePreview">卖出金额 / 已实现盈亏：--</div>
+      <div class="pos-form-tip">清仓后这只股票会移入“历史持仓”，按卖出价结算已实现盈亏；不会影响券商账户。</div>
+      <input type="hidden" id="closeCode" value="${esc(item.code)}">
+      <div class="pos-form-actions">
+        <button class="btn ghost" onclick="closeModal()">取消</button>
+        <button class="btn primary" onclick="saveClosePosition()">确认清仓</button>
+      </div>
+    </div>`, 'position-modal');
+  updateClosePreview();
+}
+
+function updateClosePreview() {
+  const code = String($('#closeCode')?.value || '');
+  const item = positionsData().find(p => p.code === code);
+  const box = $('#closePreview');
+  if (!item || !box) return;
+  const sell = num($('#closePrice')?.value);
+  if (sell == null || sell <= 0) { box.textContent = '卖出金额 / 已实现盈亏：--'; return; }
+  const proceeds = sell * item.qty;
+  const pnl = (sell - item.cost) * item.qty;
+  box.textContent = `卖出金额 ${fmtPosMoney(proceeds, 2, false)} · 已实现盈亏 ${fmtPosMoney(pnl)}（${fmtPct((sell / item.cost - 1) * 100)}）`;
+}
+
+function saveClosePosition() {
+  const code = String($('#closeCode')?.value || '');
+  const item = positionsData().find(p => p.code === code);
+  if (!item) return;
+  const sellPrice = num($('#closePrice')?.value);
+  const sellDate = String($('#closeDate')?.value || '');
+  if (sellPrice == null || sellPrice <= 0) return toast('卖出价必须大于 0', 'err');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(sellDate)) return toast('请选择卖出日期', 'err');
+  if (sellDate < item.buyDate) return toast('卖出日期不能早于买入日期', 'err');
+  if (sellDate > fmtDate()) return toast('卖出日期不能晚于今天', 'err');
+  const all = positionRawData();
+  const closed = { ...item, status: 'closed', sellPrice, sellDate, closedAt: new Date().toISOString() };
+  savePositionsData(all.map(p => p.status !== 'closed' && p.code === code ? closed : p));
+  closeModal();
+  toast(`已清仓：${item.name}`, 'ok');
+  go('positions');
+}
+
+function removeHistoryPosition(code) {
+  const item = historyPositionsData().find(p => p.code === code);
+  if (!item) return;
+  if (!confirm(`确定删除历史持仓「${item.name}」？该笔已实现盈亏记录会被移除。`)) return;
+  savePositionsData(positionRawData().filter(p => !(p.status === 'closed' && p.code === code)));
+  toast('已删除历史持仓：' + item.name);
+  go('positions');
+}
+
+function exportHistoryPositions() {
+  const data = buildHistoryRows(historyPositionsData());
+  if (!data.rows.length) return toast('还没有历史持仓', 'err');
+  const header = ['代码', '名称', '买入日期', '清仓日期', '数量', '成本价', '卖出价', '总成本', '卖出金额', '已实现盈亏', '收益率(%)', '持股天数'];
+  const csv = v => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+  const lines = [header.map(csv).join(',')];
+  data.rows.forEach(r => lines.push([
+    r.code, r.name, r.buyDate, r.sellDate, r.qty, r.cost, r.sellPrice, r.totalCost, r.proceeds, r.pnl, r.pnlPct, r.holdingDays,
+  ].map(csv).join(',')));
+  const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = '山楂卷_历史持仓_' + fmtDate() + '.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1200);
+  toast('已导出历史持仓 CSV', 'ok');
 }
 
 function exportPositions() {

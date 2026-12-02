@@ -251,7 +251,17 @@ async function viewMarket(params = {}) {
             <button class="active" data-t="trend">分时</button><button data-t="day">日K</button><button data-t="week">周K</button><button data-t="month">月K</button>
           </div>
         </div>
-        <div class="chart-box" id="marketChart"></div>
+        <div class="kline-panel" id="marketKlinePanel">
+          <div class="kline-toolbar">
+            <span class="kline-status" id="marketKlineStatus">← / → 平移 · 滚轮缩放</span>
+            <span class="spacer"></span>
+            <button class="btn small ghost kline-draw-btn" onclick="toggleKlineDraw('marketChart')" disabled>✎ 划线</button>
+            <button class="btn small ghost kline-undo-btn" onclick="undoKlineDrawing('marketChart')" disabled>撤销</button>
+            <button class="btn small ghost kline-clear-btn" onclick="clearKlineDrawings('marketChart')" disabled>清除</button>
+            <button class="btn small ghost kline-fs-btn" onclick="toggleKlineFullscreen('marketKlinePanel','marketChart')">⛶ 全屏</button>
+          </div>
+          <div class="chart-box kline-chart" id="marketChart"></div>
+        </div>
         <div class="rotation-note" id="marketMeta">数据来源：东方财富公开接口 · 仅供学习研究</div>
       </div>
     </div>
@@ -339,7 +349,7 @@ async function drawMarketChart(secid, type) {
     if (type === 'trend') {
       const t = await API.trends(secid);
       if (!$('#marketChart')) return;
-      if (!t.points.length) { setChart('marketChart', baseOption({ title: { text: '暂无分时数据', left: 'center', top: 'middle', textStyle: { color: '#6f7b8e', fontSize: 12 } } })); return; }
+      if (!t.points.length) { setChart('marketChart', baseOption({ title: { text: '暂无分时数据', left: 'center', top: 'middle', textStyle: { color: '#6f7b8e', fontSize: 12 } } })); registerKlineChart('marketChart', { secid, period: 'trend', rows: [], panelId: 'marketKlinePanel' }); return; }
       const pre = t.prevClose;
       setChart('marketChart', baseOption({
         tooltip: Object.assign({}, TOOLTIP, { formatter: p => `${p[0].axisValue}<br>点位 ${fmt(p[0].data)}<br>均价 ${fmt(p[1]?.data)}` }),
@@ -351,6 +361,7 @@ async function drawMarketChart(secid, type) {
           { name: '均价', type: 'line', data: t.points.map(p => p.avg), showSymbol: false, lineStyle: { color: '#f0b429', width: 1, opacity: .8 } },
         ],
       }));
+      registerKlineChart('marketChart', { secid, period: 'trend', rows: [], baseSeries: [], panelId: 'marketKlinePanel' });
     } else {
       const map = { day: 101, week: 102, month: 103 };
       const klt = map[type] || 101;
@@ -362,6 +373,7 @@ async function drawMarketChart(secid, type) {
       if (!$('#marketChart')) return;
       if (!rows.length) { setChart('marketChart', baseOption({ title: { text: '暂无K线数据', left: 'center', top: 'middle', textStyle: { color: '#6f7b8e', fontSize: 12 } } })); return; }
       const dates = rows.map(r => r.date);
+      const baseSeries = [{ name: 'K线', type: 'candlestick', data: rows.map(r => [r.open, r.close, r.low, r.high]), itemStyle: { color: '#ef4d4d', color0: '#17b579', borderColor: '#ef4d4d', borderColor0: '#17b579' }, barMaxWidth: 10 }];
       setChart('marketChart', baseOption({
         tooltip: Object.assign({}, TOOLTIP, {
           formatter: p => {
@@ -374,8 +386,9 @@ async function drawMarketChart(secid, type) {
         xAxis: { type: 'category', data: dates, boundaryGap: true, axisLine: AXIS.axisLine, axisLabel: { color: '#7f8b9f', fontSize: 9 }, splitLine: { show: false } },
         yAxis: { scale: true, axisLabel: { color: '#7f8b9f', fontSize: 10 }, splitLine: { lineStyle: { color: '#18202d' } }, axisLine: { show: false } },
         dataZoom: [{ type: 'inside', start: 35, end: 100 }],
-        series: [{ name: 'K线', type: 'candlestick', data: rows.map(r => [r.open, r.close, r.low, r.high]), itemStyle: { color: '#ef4d4d', color0: '#17b579', borderColor: '#ef4d4d', borderColor0: '#17b579' }, barMaxWidth: 10 }],
+        series: baseSeries.concat(klineDrawingSeries(secid, type, rows)),
       }));
+      registerKlineChart('marketChart', { secid, period: type, rows, baseSeries, panelId: 'marketKlinePanel' });
     }
   } catch (e) {
     if ($('#marketChart')) {
@@ -451,7 +464,7 @@ function renderWatchTable(quotes) {
   if (!body) return;
   $('#watchTime').textContent = '更新 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
   body.innerHTML = `<table class="grid">
-    <thead><tr><th style="width:22%">名称</th><th>最新</th><th>涨跌幅</th><th>涨跌额</th><th>成交额</th><th>换手</th><th>量比</th><th>市盈率</th><th>主力净流入</th><th>操作</th></tr></thead>
+    <thead><tr><th style="width:22%">名称</th><th>最新</th><th>涨跌幅</th><th>涨跌额</th><th>成交额</th><th>换手</th><th>量比</th><th>市盈率</th><th>主力净流入</th><th style="width:14%">操作</th></tr></thead>
     <tbody>${quotes.map(s => `
       <tr data-code="${esc(s.code)}">
         <td onclick="openStock({code:'${esc(s.code)}',name:'${esc(s.name)}',secid:'${esc(s.secid)}'})" style="cursor:pointer"><div class="name"><span>${esc(s.name)}</span><span class="code">${esc(s.code)}</span></div></td>
@@ -463,7 +476,7 @@ function renderWatchTable(quotes) {
         <td class="num" data-f="volRatio">${fmt(s.volRatio)}</td>
         <td class="num" data-f="pe">${fmt(s.pe)}</td>
         <td class="num ${cls(s.mainIn)}" data-f="mainIn">${s.mainIn == null ? '--' : fmtAmt(s.mainIn)}</td>
-        <td><button class="btn small" onclick="event.stopPropagation();removeWatch('${esc(s.code)}')">移除</button></td>
+        <td class="watch-actions"><button class="btn small ghost" onclick="event.stopPropagation();openStockNote('${esc(s.code)}','${esc(s.name)}')">笔记</button><button class="btn small" onclick="event.stopPropagation();removeWatch('${esc(s.code)}')">移除</button></td>
       </tr>`).join('')}</tbody></table>`;
 }
 
